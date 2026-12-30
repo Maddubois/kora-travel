@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="112" fill="#faf7f2"/>
+  <rect x="24" y="24" width="464" height="464" rx="92" fill="#14665c"/>
+  <circle cx="256" cy="256" r="144" fill="none" stroke="#faf7f2" stroke-opacity="0.22" stroke-width="10"/>
+  <!-- Stylized mountain/horizon arc -->
+  <path d="M128 318 C178 242, 232 276, 286 218 C324 176, 358 214, 384 318 Z" fill="#faf7f2" fill-opacity="0.16"/>
+  <!-- Compass star -->
+  <path d="M256 106 L290 222 L406 256 L290 290 L256 406 L222 290 L106 256 L222 222 Z" fill="#faf7f2"/>
+  <!-- North pointer in warm terracotta -->
+  <path d="M256 106 L290 222 L256 256 L222 222 Z" fill="#e06236"/>
+  <circle cx="256" cy="256" r="24" fill="#14665c"/>
+  <circle cx="256" cy="256" r="10" fill="#faf7f2"/>
+</svg>

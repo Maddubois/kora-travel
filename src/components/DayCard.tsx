@@ -1,0 +1,481 @@
+import { useState } from 'react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Globe,
+  ImagePlus,
+  MapPin,
+  Phone,
+  Plus,
+  Trash2,
+  Utensils,
+  Lightbulb,
+} from 'lucide-react';
+import type { ActivitySlot, BackupIdea, DayMeal, TripDay } from '../types/trip';
+import { uid } from '../types/trip';
+import { mapsSearchUrl } from '../services/geocoding';
+import { useI18n } from '../i18n/useI18n';
+import { PhotoPickerModal } from './PhotoPickerModal';
+
+interface DayCardProps {
+  day: TripDay;
+  baseColor?: string;
+  destination: string;
+  editMode: boolean;
+  onUpdate: (updated: TripDay) => void;
+  onDeleteDay: () => void;
+  onLightbox: (src: string, caption: string) => void;
+}
+
+export function DayCard({
+  day,
+  baseColor = '#14665c',
+  destination,
+  editMode,
+  onUpdate,
+  onDeleteDay,
+  onLightbox,
+}: DayCardProps) {
+  const { t } = useI18n();
+  const [mealsOpen, setMealsOpen] = useState(false);
+  const [backupsOpen, setBackupsOpen] = useState(false);
+  const [editingHeader, setEditingHeader] = useState(false);
+  const [photoModalOpen, setPhotoModalOpen] = useState(false);
+  const [addingSlot, setAddingSlot] = useState(false);
+  const [addingMeal, setAddingMeal] = useState(false);
+  const [addingBackup, setAddingBackup] = useState(false);
+
+  const [slotDraft, setSlotDraft] = useState<Omit<ActivitySlot, 'id'>>({
+    period: 'Matin',
+    title: '',
+    duration: '',
+    bookingBadge: '',
+    description: '',
+    mapsQuery: '',
+    phone: '',
+    website: '',
+  });
+  const [mealDraft, setMealDraft] = useState<Omit<DayMeal, 'id'>>({
+    type: 'Midi',
+    name: '',
+    description: '',
+    price: '€€',
+    mapsQuery: '',
+  });
+  const [backupDraft, setBackupDraft] = useState<Omit<BackupIdea, 'id'>>({
+    title: '',
+    description: '',
+    mapsQuery: '',
+  });
+
+  const handleAddSlot = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!slotDraft.title.trim()) return;
+    onUpdate({
+      ...day,
+      slots: [...day.slots, { id: uid('slot'), ...slotDraft, title: slotDraft.title.trim() }],
+    });
+    setSlotDraft({ period: 'Après-midi', title: '', duration: '', bookingBadge: '', description: '', mapsQuery: '', phone: '', website: '' });
+    setAddingSlot(false);
+  };
+
+  const handleAddMeal = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mealDraft.name.trim()) return;
+    onUpdate({
+      ...day,
+      meals: [...day.meals, { id: uid('meal'), ...mealDraft, name: mealDraft.name.trim() }],
+    });
+    setMealDraft({ type: 'Soir', name: '', description: '', price: '€€', mapsQuery: '' });
+    setAddingMeal(false);
+    setMealsOpen(true);
+  };
+
+  const handleAddBackup = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!backupDraft.title.trim()) return;
+    onUpdate({
+      ...day,
+      backups: [...day.backups, { id: uid('bk'), ...backupDraft, title: backupDraft.title.trim() }],
+    });
+    setBackupDraft({ title: '', description: '', mapsQuery: '' });
+    setAddingBackup(false);
+    setBackupsOpen(true);
+  };
+
+  const moveSlot = (idx: number, dir: -1 | 1) => {
+    const next = [...day.slots];
+    const target = idx + dir;
+    if (target < 0 || target >= next.length) return;
+    [next[idx], next[target]] = [next[target], next[idx]];
+    onUpdate({ ...day, slots: next });
+  };
+
+  return (
+    <article id={`day-${day.id}`} className="day-card">
+      <div className="day-card-grid">
+        {/* Photo Column */}
+        <div className="day-photo-col">
+          {day.imageUrl ? (
+            <img
+              src={day.imageUrl}
+              alt={day.imageCaption || day.title}
+              loading="lazy"
+              onClick={() => onLightbox(day.imageUrl!, day.imageCaption || day.title)}
+            />
+          ) : (
+            <div
+              style={{
+                width: '100%',
+                height: '100%',
+                minHeight: 200,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: 'var(--ink-muted)',
+                fontSize: '0.82rem',
+                padding: 16,
+                textAlign: 'center',
+              }}
+            >
+              {day.shortLabel}
+            </div>
+          )}
+          {day.imageCaption && <div className="day-photo-caption">{day.imageCaption}</div>}
+          {editMode && (
+            <button
+              type="button"
+              className="hero-glass-btn day-photo-edit"
+              onClick={() => setPhotoModalOpen(true)}
+            >
+              <ImagePlus size={14} />
+              {t('changePhoto')}
+            </button>
+          )}
+        </div>
+
+        {/* Content Column */}
+        <div className="day-content">
+          <div className="stack-xs">
+            <div className="flex-between flex-wrap">
+              <div className="flex-row flex-wrap">
+                <span
+                  className="badge"
+                  style={{ background: `${baseColor}1a`, color: baseColor }}
+                >
+                  <span style={{ width: 7, height: 7, borderRadius: '50%', background: baseColor }} />
+                  {day.baseName}
+                </span>
+                {day.weather && (
+                  <span className="badge badge-neutral">
+                    {day.weather.icon} {day.weather.tempMax}°/{day.weather.tempMin}° · {day.weather.precipProb}%
+                    {day.weather.isSeasonalAverage ? ` (${t('seasonalBadge')})` : ''}
+                  </span>
+                )}
+              </div>
+              {editMode && (
+                <div className="flex-row">
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditingHeader((v) => !v)}>
+                    {t('edit')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={() => {
+                      if (window.confirm(t('deleteDayConfirm'))) onDeleteDay();
+                    }}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {editingHeader ? (
+              <div className="stack-xs" style={{ marginTop: 6 }}>
+                <div className="form-grid form-grid-2">
+                  <input
+                    className="input"
+                    value={day.fullLabel}
+                    onChange={(e) => onUpdate({ ...day, fullLabel: e.target.value })}
+                  />
+                  <input
+                    className="input"
+                    value={day.title}
+                    onChange={(e) => onUpdate({ ...day, title: e.target.value })}
+                  />
+                </div>
+                <div className="flex-row" style={{ justifyContent: 'flex-end' }}>
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => setEditingHeader(false)}>
+                    {t('done')}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="text-xs font-semibold text-muted" style={{ textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  {day.fullLabel}
+                </div>
+                <h3 style={{ fontFamily: 'var(--font-display)', fontSize: '1.3rem', fontWeight: 600 }}>
+                  {day.title}
+                </h3>
+              </>
+            )}
+
+            {day.weather?.summary && (
+              <p className="text-xs text-muted">{day.weather.summary}</p>
+            )}
+          </div>
+
+          {/* Activity Slots */}
+          <div className="stack-sm">
+            {day.slots.length === 0 ? (
+              <p className="text-sm text-muted">{t('noSlots')}</p>
+            ) : (
+              day.slots.map((slot, idx) => (
+                <div key={slot.id} className="slot-item">
+                  <div className="slot-header">
+                    <span className="slot-period">{slot.period}</span>
+                    <div className="flex-row flex-wrap">
+                      {slot.duration && (
+                        <span className="badge badge-neutral">
+                          <Clock size={11} />
+                          {slot.duration}
+                        </span>
+                      )}
+                      {slot.bookingBadge && (
+                        <span className="badge badge-warning">{slot.bookingBadge}</span>
+                      )}
+                    </div>
+                  </div>
+                  <h4 className="text-base">{slot.title}</h4>
+                  <p className="text-sm text-secondary">{slot.description}</p>
+                  <div className="flex-row flex-wrap" style={{ paddingTop: 2 }}>
+                    {slot.mapsQuery && (
+                      <a
+                        href={mapsSearchUrl(slot.mapsQuery)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn btn-secondary btn-sm"
+                      >
+                        <MapPin size={12} />
+                        {t('mapsBtn')}
+                      </a>
+                    )}
+                    {slot.phone && (
+                      <a href={`tel:${slot.phone.replace(/\s+/g, '')}`} className="btn btn-secondary btn-sm">
+                        <Phone size={12} />
+                        {t('callBtn')}
+                      </a>
+                    )}
+                    {slot.website && (
+                      <a href={slot.website} target="_blank" rel="noopener noreferrer" className="btn btn-secondary btn-sm">
+                        <Globe size={12} />
+                        {t('webBtn')}
+                      </a>
+                    )}
+                    {editMode && (
+                      <div className="flex-row" style={{ marginLeft: 'auto' }}>
+                        <button type="button" className="btn-icon btn-icon-sm" disabled={idx === 0} onClick={() => moveSlot(idx, -1)}>
+                          <ChevronUp size={15} />
+                        </button>
+                        <button type="button" className="btn-icon btn-icon-sm" disabled={idx === day.slots.length - 1} onClick={() => moveSlot(idx, 1)}>
+                          <ChevronDown size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-icon btn-icon-sm"
+                          style={{ color: 'var(--danger)' }}
+                          onClick={() => onUpdate({ ...day, slots: day.slots.filter((s) => s.id !== slot.id) })}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+
+            {editMode && (
+              addingSlot ? (
+                <form className="slot-item stack-xs" onSubmit={handleAddSlot}>
+                  <div className="form-grid form-grid-2">
+                    <input className="input" placeholder="Moment (ex: Matin, 14h)" value={slotDraft.period} onChange={(e) => setSlotDraft({ ...slotDraft, period: e.target.value })} />
+                    <input className="input" placeholder="Durée (ex: 2h)" value={slotDraft.duration} onChange={(e) => setSlotDraft({ ...slotDraft, duration: e.target.value })} />
+                  </div>
+                  <input className="input" placeholder="Titre de l’activité *" value={slotDraft.title} onChange={(e) => setSlotDraft({ ...slotDraft, title: e.target.value })} required />
+                  <textarea className="textarea" placeholder="Description" value={slotDraft.description} onChange={(e) => setSlotDraft({ ...slotDraft, description: e.target.value })} />
+                  <div className="form-grid form-grid-2">
+                    <input className="input" placeholder="Recherche Google Maps" value={slotDraft.mapsQuery} onChange={(e) => setSlotDraft({ ...slotDraft, mapsQuery: e.target.value })} />
+                    <input className="input" placeholder="Badge réservation (optionnel)" value={slotDraft.bookingBadge} onChange={(e) => setSlotDraft({ ...slotDraft, bookingBadge: e.target.value })} />
+                  </div>
+                  <div className="flex-row" style={{ justifyContent: 'flex-end' }}>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAddingSlot(false)}>{t('cancel')}</button>
+                    <button type="submit" className="btn btn-primary btn-sm">{t('save')}</button>
+                  </div>
+                </form>
+              ) : (
+                <button type="button" className="btn btn-secondary btn-sm" style={{ alignSelf: 'flex-start' }} onClick={() => setAddingSlot(true)}>
+                  <Plus size={14} />
+                  {t('addActivity')}
+                </button>
+              )
+            )}
+          </div>
+
+          {/* Meals Accordion */}
+          <div>
+            <button
+              type="button"
+              className="accordion-trigger"
+              onClick={() => setMealsOpen((v) => !v)}
+              style={mealsOpen ? { borderRadius: '12px 12px 0 0' } : undefined}
+            >
+              <span className="flex-row">
+                <Utensils size={14} className="text-accent" />
+                {t('mealsTitle')} ({day.meals.length})
+              </span>
+              {mealsOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+            </button>
+            {mealsOpen && (
+              <div className="accordion-body">
+                {day.meals.length === 0 ? (
+                  <p className="text-xs text-muted">{t('noMeals')}</p>
+                ) : (
+                  day.meals.map((m) => (
+                    <div key={m.id} className="flex-between" style={{ alignItems: 'flex-start', gap: 10 }}>
+                      <div className="stack-xs" style={{ flex: 1 }}>
+                        <div className="flex-row flex-wrap">
+                          <span className="badge badge-accent">{m.type}</span>
+                          <span className="text-sm font-semibold">{m.name}</span>
+                          {m.price && <span className="text-xs text-muted">{m.price}</span>}
+                        </div>
+                        <p className="text-xs text-secondary">{m.description}</p>
+                      </div>
+                      <div className="flex-row">
+                        {m.mapsQuery && (
+                          <a href={mapsSearchUrl(m.mapsQuery)} target="_blank" rel="noopener noreferrer" className="btn btn-secondary btn-sm">
+                            <MapPin size={12} />
+                            {t('mapsBtn')}
+                          </a>
+                        )}
+                        {editMode && (
+                          <button
+                            type="button"
+                            className="btn-icon btn-icon-sm"
+                            style={{ color: 'var(--danger)' }}
+                            onClick={() => onUpdate({ ...day, meals: day.meals.filter((x) => x.id !== m.id) })}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+                {editMode && (
+                  addingMeal ? (
+                    <form className="stack-xs" onSubmit={handleAddMeal} style={{ paddingTop: 6, borderTop: '1px solid var(--border)' }}>
+                      <div className="form-grid form-grid-2">
+                        <input className="input" placeholder="Midi / Soir" value={mealDraft.type} onChange={(e) => setMealDraft({ ...mealDraft, type: e.target.value })} />
+                        <input className="input" placeholder="Nom du resto *" value={mealDraft.name} onChange={(e) => setMealDraft({ ...mealDraft, name: e.target.value })} required />
+                      </div>
+                      <input className="input" placeholder="Conseil / plat typique" value={mealDraft.description} onChange={(e) => setMealDraft({ ...mealDraft, description: e.target.value })} />
+                      <input className="input" placeholder="Recherche Google Maps" value={mealDraft.mapsQuery} onChange={(e) => setMealDraft({ ...mealDraft, mapsQuery: e.target.value })} />
+                      <div className="flex-row" style={{ justifyContent: 'flex-end' }}>
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAddingMeal(false)}>{t('cancel')}</button>
+                        <button type="submit" className="btn btn-primary btn-sm">{t('save')}</button>
+                      </div>
+                    </form>
+                  ) : (
+                    <button type="button" className="btn btn-ghost btn-sm" style={{ alignSelf: 'flex-start' }} onClick={() => setAddingMeal(true)}>
+                      <Plus size={13} />
+                      {t('addMeal')}
+                    </button>
+                  )
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Backups Accordion */}
+          <div>
+            <button
+              type="button"
+              className="accordion-trigger"
+              onClick={() => setBackupsOpen((v) => !v)}
+              style={backupsOpen ? { borderRadius: '12px 12px 0 0' } : undefined}
+            >
+              <span className="flex-row">
+                <Lightbulb size={14} className="text-primary" />
+                {t('backupsTitle')} ({day.backups.length})
+              </span>
+              {backupsOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+            </button>
+            {backupsOpen && (
+              <div className="accordion-body">
+                {day.backups.length === 0 ? (
+                  <p className="text-xs text-muted">{t('noBackups')}</p>
+                ) : (
+                  day.backups.map((b) => (
+                    <div key={b.id} className="flex-between" style={{ alignItems: 'flex-start', gap: 10 }}>
+                      <div className="stack-xs" style={{ flex: 1 }}>
+                        <div className="text-sm font-semibold">{b.title}</div>
+                        <p className="text-xs text-secondary">{b.description}</p>
+                      </div>
+                      <div className="flex-row">
+                        {b.mapsQuery && (
+                          <a href={mapsSearchUrl(b.mapsQuery)} target="_blank" rel="noopener noreferrer" className="btn btn-secondary btn-sm">
+                            <MapPin size={12} />
+                            {t('mapsBtn')}
+                          </a>
+                        )}
+                        {editMode && (
+                          <button
+                            type="button"
+                            className="btn-icon btn-icon-sm"
+                            style={{ color: 'var(--danger)' }}
+                            onClick={() => onUpdate({ ...day, backups: day.backups.filter((x) => x.id !== b.id) })}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+                {editMode && (
+                  addingBackup ? (
+                    <form className="stack-xs" onSubmit={handleAddBackup} style={{ paddingTop: 6, borderTop: '1px solid var(--border)' }}>
+                      <input className="input" placeholder="Titre du plan B *" value={backupDraft.title} onChange={(e) => setBackupDraft({ ...backupDraft, title: e.target.value })} required />
+                      <input className="input" placeholder="Description" value={backupDraft.description} onChange={(e) => setBackupDraft({ ...backupDraft, description: e.target.value })} />
+                      <div className="flex-row" style={{ justifyContent: 'flex-end' }}>
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAddingBackup(false)}>{t('cancel')}</button>
+                        <button type="submit" className="btn btn-primary btn-sm">{t('save')}</button>
+                      </div>
+                    </form>
+                  ) : (
+                    <button type="button" className="btn btn-ghost btn-sm" style={{ alignSelf: 'flex-start' }} onClick={() => setAddingBackup(true)}>
+                      <Plus size={13} />
+                      {t('addBackup')}
+                    </button>
+                  )
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {photoModalOpen && (
+        <PhotoPickerModal
+          initialQuery={`${destination} ${day.title}`}
+          onClose={() => setPhotoModalOpen(false)}
+          onSelect={(url, caption) => onUpdate({ ...day, imageUrl: url, imageCaption: caption })}
+        />
+      )}
+    </article>
+  );
+}

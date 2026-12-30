@@ -1,0 +1,135 @@
+import { useState } from 'react';
+import { ImagePlus, Plus, Trash2 } from 'lucide-react';
+import type { MissedClassic } from '../types/trip';
+import { uid } from '../types/trip';
+import { useI18n } from '../i18n/useI18n';
+import { PhotoPickerModal } from './PhotoPickerModal';
+
+interface MissedClassicsViewProps {
+  items: MissedClassic[];
+  destination: string;
+  editMode: boolean;
+  onChange: (items: MissedClassic[]) => void;
+  onLightbox: (src: string, caption: string) => void;
+}
+
+export function MissedClassicsView({ items, destination, editMode, onChange, onLightbox }: MissedClassicsViewProps) {
+  const { t } = useI18n();
+  const [adding, setAdding] = useState(false);
+  const [pickingFor, setPickingFor] = useState<string | null>(null);
+  const [draft, setDraft] = useState({ title: '', verdict: '', why: '', swap: '', imageUrl: '' });
+
+  const handleAdd = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!draft.title.trim()) return;
+    onChange([...items, { id: uid('mc'), ...draft, title: draft.title.trim() }]);
+    setDraft({ title: '', verdict: '', why: '', swap: '', imageUrl: '' });
+    setAdding(false);
+  };
+
+  return (
+    <div className="stack-md animate-in">
+      <div className="flex-between flex-wrap">
+        <div>
+          <h2 className="section-title">{t('missedTitle')}</h2>
+          <p className="text-sm text-muted">{t('missedSub')}</p>
+        </div>
+        {editMode && (
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => setAdding((v) => !v)}>
+            <Plus size={15} />
+            {t('addMissed')}
+          </button>
+        )}
+      </div>
+
+      {editMode && adding && (
+        <form className="card card-pad stack-sm" onSubmit={handleAdd}>
+          <div className="form-grid form-grid-2">
+            <input className="input" placeholder="Titre / Title *" value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} required />
+            <input className="input" placeholder="Verdict (ex: Trop urbain, Optionnel)" value={draft.verdict} onChange={(e) => setDraft({ ...draft, verdict: e.target.value })} />
+          </div>
+          <textarea className="textarea" placeholder={t('whySkipped')} value={draft.why} onChange={(e) => setDraft({ ...draft, why: e.target.value })} />
+          <textarea className="textarea" placeholder={t('easySwap')} value={draft.swap} onChange={(e) => setDraft({ ...draft, swap: e.target.value })} />
+          <div className="flex-row flex-wrap">
+            <input className="input" style={{ flex: 1 }} placeholder="Image URL" value={draft.imageUrl} onChange={(e) => setDraft({ ...draft, imageUrl: e.target.value })} />
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setPickingFor('__new__')}>
+              <ImagePlus size={14} /> Wikimedia
+            </button>
+          </div>
+          <div className="flex-row" style={{ justifyContent: 'flex-end' }}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAdding(false)}>{t('cancel')}</button>
+            <button type="submit" className="btn btn-primary btn-sm">{t('save')}</button>
+          </div>
+        </form>
+      )}
+
+      <div className="cards-grid-2">
+        {items.map((item) => (
+          <article key={item.id} className="media-card">
+            {item.imageUrl && (
+              <div className="media-card-img">
+                <img
+                  src={item.imageUrl}
+                  alt={item.title}
+                  loading="lazy"
+                  onClick={() => onLightbox(item.imageUrl!, item.title)}
+                />
+                {editMode && (
+                  <button
+                    type="button"
+                    className="hero-glass-btn day-photo-edit"
+                    onClick={() => setPickingFor(item.id)}
+                  >
+                    <ImagePlus size={14} />
+                  </button>
+                )}
+              </div>
+            )}
+            <div className="media-card-body">
+              <div className="flex-between flex-wrap">
+                <h3 className="text-base">{item.title}</h3>
+                {item.verdict && <span className="badge badge-warning">{item.verdict}</span>}
+              </div>
+              <p className="text-sm text-secondary">
+                <strong>{t('whySkipped')} </strong>
+                {item.why}
+              </p>
+              {item.swap && (
+                <p className="text-sm text-primary">
+                  <strong>{t('easySwap')} </strong>
+                  {item.swap}
+                </p>
+              )}
+              {editMode && (
+                <div className="flex-row" style={{ justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={() => onChange(items.filter((i) => i.id !== item.id))}
+                  >
+                    <Trash2 size={13} />
+                    {t('delete')}
+                  </button>
+                </div>
+              )}
+            </div>
+          </article>
+        ))}
+      </div>
+
+      {pickingFor && (
+        <PhotoPickerModal
+          initialQuery={pickingFor === '__new__' ? destination : items.find((i) => i.id === pickingFor)?.title || destination}
+          onClose={() => setPickingFor(null)}
+          onSelect={(url) => {
+            if (pickingFor === '__new__') {
+              setDraft((prev) => ({ ...prev, imageUrl: url }));
+            } else {
+              onChange(items.map((i) => (i.id === pickingFor ? { ...i, imageUrl: url } : i)));
+            }
+          }}
+        />
+      )}
+    </div>
+  );
+}

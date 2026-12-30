@@ -1,0 +1,117 @@
+import type { GeocodedPlace, TransportMode } from '../types/trip';
+
+export async function searchPlaces(query: string, lang: 'fr' | 'en' = 'fr'): Promise<GeocodedPlace[]> {
+  const clean = query.trim();
+  if (clean.length < 2) return [];
+
+  try {
+    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(clean)}&count=6&language=${lang}&format=json`;
+    const res = await fetch(url);
+    if (res.ok) {
+      const data = (await res.json()) as {
+        results?: Array<{
+          name: string;
+          admin1?: string;
+          country?: string;
+          country_code?: string;
+          latitude: number;
+          longitude: number;
+        }>;
+      };
+      if (data.results && data.results.length > 0) {
+        return data.results.map((r) => ({
+          name: r.name,
+          admin1: r.admin1,
+          country: r.country,
+          countryCode: r.country_code,
+          lat: r.latitude,
+          lng: r.longitude,
+          displayName: [r.name, r.admin1, r.country].filter(Boolean).join(', '),
+        }));
+      }
+    }
+  } catch {
+    // fall through to Nominatim
+  }
+
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(clean)}&format=json&limit=5&accept-language=${lang}`;
+    const res = await fetch(url);
+    if (res.ok) {
+      const rows = (await res.json()) as Array<{
+        display_name: string;
+        name?: string;
+        lat: string;
+        lon: string;
+      }>;
+      return rows.map((r) => ({
+        name: r.name || r.display_name.split(',')[0].trim(),
+        lat: Number(r.lat),
+        lng: Number(r.lon),
+        displayName: r.display_name,
+      }));
+    }
+  } catch {
+    // return empty
+  }
+
+  return [];
+}
+
+export function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371;
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+export function estimateTravelTime(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number,
+  mode: TransportMode = 'car',
+  lang: 'fr' | 'en' = 'fr',
+): string {
+  const straightKm = haversineKm(lat1, lng1, lat2, lng2);
+  if (straightKm < 0.8) {
+    return lang === 'fr' ? 'Sur place' : 'On site';
+  }
+
+  const profiles: Record<TransportMode, { factor: number; speedKmh: number }> = {
+    car: { factor: 1.35, speedKmh: 55 },
+    transit: { factor: 1.45, speedKmh: 42 },
+    mixed: { factor: 1.38, speedKmh: 48 },
+    walking: { factor: 1.25, speedKmh: 4.5 },
+  };
+
+  const p = profiles[mode] ?? profiles.car;
+  const roadKm = straightKm * p.factor;
+  const mins = Math.max(3, Math.round((roadKm / p.speedKmh) * 60 / 5) * 5);
+
+  if (mins < 60) {
+    return `${mins} min`;
+  }
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m === 0 ? `${h}h` : `${h}h${String(m).padStart(2, '0')}`;
+}
+
+export function mapsSearchUrl(query: string): string {
+  if (/^https?:\/\//i.test(query)) return query;
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+}
+
+export function mapsCoordsUrl(lat: number, lng: number, label?: string): string {
+  const q = label ? `${lat},${lng}` : `${lat},${lng}`;
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`;
+}
+
+export function appleMapsUrl(lat: number, lng: number, label?: string): string {
+  const q = label ? `&q=${encodeURIComponent(label)}` : '';
+  return `https://maps.apple.com/?ll=${lat},${lng}${q}`;
+}
