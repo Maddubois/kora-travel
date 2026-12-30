@@ -153,16 +153,125 @@ export async function testAIConnection(
   }
 }
 
-const SYSTEM_PROMPT = `You are Kora, an expert travel planner who designs authentic, non-touristy, multi-base day-by-day itineraries.
+export interface InterviewMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface InterviewExtracted {
+  destination?: string;
+  country?: string;
+  title?: string;
+  startDate?: string;
+  endDate?: string;
+  transportMode?: WizardInput['transportMode'];
+  pace?: WizardInput['pace'];
+  optimizeTravelTime?: boolean;
+  letAiChooseBases?: boolean;
+  interests?: string[];
+  notes?: string;
+  bases?: Array<{
+    name: string;
+    areaLabel?: string;
+    checkIn?: string;
+    checkOut?: string;
+  }>;
+}
+
+export interface InterviewTurnResult {
+  assistantMessage: string;
+  quickReplies: string[];
+  extracted: InterviewExtracted;
+  readyToGenerate: boolean;
+}
+
+const INTERVIEW_SYSTEM_PROMPT = `You are Kora, a friendly, concise travel-planning co-pilot who helps users refine a trip step by step (via voice or text).
+Output strictly ONE valid JSON object (no markdown fences):
+{
+  "assistantMessage": "1 to 3 short warm sentences acknowledging what you understood and asking 1 or 2 natural clarifying questions about what is still missing or useful to refine (dates, whether they already booked bases or want you to suggest 1-3 optimal bases to cut driving time, relaxed vs intense mix, transport, special wishes).",
+  "quickReplies": ["2 to 4 short clickable reply suggestions the user can tap in 1 click"],
+  "extracted": {
+    "destination": "city/island/region if known",
+    "country": "country if known",
+    "title": "nice short trip title if destination is known",
+    "startDate": "YYYY-MM-DD if known or deduced from today's date",
+    "endDate": "YYYY-MM-DD (>= startDate) if known or deduced from duration",
+    "transportMode": "car|transit|mixed|walking (only if mentioned or strongly implied)",
+    "pace": "relaxed|balanced|active|mixed (use 'mixed' when they want a mix of relaxed and intense days)",
+    "optimizeTravelTime": true,
+    "letAiChooseBases": true,
+    "interests": ["subset of: nature, hiking, beaches, culture, food, avoidCities, diving, family"],
+    "notes": "concise summary of all specific wishes, constraints, or pace preferences mentioned so far",
+    "bases": [{ "name": "village/city", "areaLabel": "area", "checkIn": "YYYY-MM-DD", "checkOut": "YYYY-MM-DD" }]
+  },
+  "readyToGenerate": true
+}
+Rules:
+- Speak in the user's language (French or English).
+- NEVER force the user to provide accommodation bases! If they haven't booked yet, proactively suggest the ideal number of bases (e.g. 2 or 3 bases for a 6-8 day road trip to minimize driving) and set letAiChooseBases=true.
+- If they mention specific bases they already booked, fill extracted.bases and set letAiChooseBases=false.
+- Preserve previously extracted fields unless the user changes them.
+- Set readyToGenerate=true as soon as destination is known (even if you still offer 1 optional refinement question).
+- Keep assistantMessage crisp and conversational (no bullet walls).`;
+
+export async function runTripInterviewTurn(
+  messages: InterviewMessage[],
+  currentDraft: Partial<WizardInput>,
+  settings: AISettings,
+  lang: 'fr' | 'en',
+): Promise<InterviewTurnResult> {
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const prompt = `Today's date: ${todayIso}
+Language: ${lang === 'fr' ? 'French' : 'English'}
+Current draft state: ${JSON.stringify({
+    destination: currentDraft.destination,
+    country: currentDraft.country,
+    startDate: currentDraft.startDate,
+    endDate: currentDraft.endDate,
+    transportMode: currentDraft.transportMode,
+    pace: currentDraft.pace,
+    optimizeTravelTime: currentDraft.optimizeTravelTime,
+    letAiChooseBases: currentDraft.letAiChooseBases,
+    interests: currentDraft.interests,
+    bases: currentDraft.bases?.map((b) => ({ name: b.name, checkIn: b.checkIn, checkOut: b.checkOut })),
+    notes: currentDraft.notes,
+  })}
+
+Conversation so far:
+${messages.map((m) => `${m.role === 'user' ? 'User' : 'Kora'}: ${m.content}`).join('\n')}`;
+
+  const raw = await callLLMJson(INTERVIEW_SYSTEM_PROMPT, prompt, settings);
+  const data = parseJsonObject(raw);
+  const extracted = (data.extracted && typeof data.extracted === 'object' ? data.extracted : {}) as InterviewExtracted;
+  return {
+    assistantMessage:
+      typeof data.assistantMessage === 'string' && data.assistantMessage.trim()
+        ? data.assistantMessage.trim()
+        : lang === 'fr'
+          ? 'Super ! Dis-moi tes dates ou tes envies particulières, ou clique sur Générer quand tu es prêt.'
+          : 'Great! Share your dates or special wishes, or click Generate whenever you are ready.',
+    quickReplies: Array.isArray(data.quickReplies)
+      ? (data.quickReplies as unknown[]).map((x) => String(x)).filter(Boolean).slice(0, 4)
+      : [],
+    extracted,
+    readyToGenerate: Boolean(data.readyToGenerate),
+  };
+}
+
+const SYSTEM_PROMPT = `You are Kora, an expert travel planner who designs authentic, non-touristy, geographically optimized multi-base day-by-day itineraries.
 Output strictly ONE valid JSON object (no markdown fences, no commentary) matching this structure:
 {
   "title": "string",
   "subtitle": "string",
   "heroImageQuery": "English Wikimedia landscape query e.g. Corsica coast cliffs",
+  "recommendedBases": [
+    { "name": "village or town", "areaLabel": "region/sector", "checkIn": "YYYY-MM-DD", "checkOut": "YYYY-MM-DD", "lat": 0.0, "lng": 0.0, "why": "short rationale" }
+  ],
   "days": [
     {
       "date": "YYYY-MM-DD",
       "title": "string",
+      "dayPace": "relaxed|balanced|intense",
       "imageQuery": "English landscape photo query for Wikimedia Commons",
       "slots": [
         { "period": "Matin|Après-midi", "title": "string", "duration": "2h", "bookingBadge": "optional", "description": "string", "mapsQuery": "exact place + region" }
@@ -197,7 +306,18 @@ Output strictly ONE valid JSON object (no markdown fences, no commentary) matchi
     { "label": "string", "url": "https://..." }
   ]
 }
-Write all human text in the requested language. Keep imageQuery fields in English for best Wikimedia Commons results. Prioritize real, well-known local restaurants (avoid tourist traps), realistic morning/afternoon pacing, honest missed classics, and seasonal/cultural traditions happening during the user's exact dates.`;
+CRITICAL PLANNING RULES:
+1. TRAVEL TIME OPTIMIZATION (mandatory when optimizeTravelTime=true):
+   - Strictly cluster all stops of each day in the SAME geographical sector near that day's base.
+   - NEVER schedule back-and-forth drives across opposite ends of an island/region on the same day.
+   - Order stops sequentially along a natural loop or transfer route.
+   - If the user did NOT lock bases (letAiChooseBases=true), design 1 to 3 strategically placed bases in "recommendedBases" covering the exact trip dates so daily travel stays minimal (ideally <= 35-45 min per leg).
+2. VARIABLE PACE:
+   - Always label each day with "dayPace": "relaxed" | "balanced" | "intense".
+   - If Pace is "mixed", deliberately alternate intense highlight days (2-3 strong stops or longer hike) with relaxed recovery days (gentle morning, short walk, scenic café/beach).
+3. AUTHENTICITY & QUALITY:
+   - Write all human text in the requested language. Keep imageQuery fields in English for best Wikimedia Commons results.
+   - Prioritize real, well-known local restaurants (avoid tourist traps), honest missed classics, and seasonal/cultural traditions happening during the user's exact dates.`;
 
 export async function generateAITrip(
   input: WizardInput,
@@ -206,46 +326,105 @@ export async function generateAITrip(
 ): Promise<Trip> {
   onProgress?.('progressGeocode');
 
-  const resolvedBases: BaseAccommodation[] = [];
-  for (let i = 0; i < input.bases.length; i++) {
-    const raw = input.bases[i];
-    let lat = raw.lat;
-    let lng = raw.lng;
-    if (lat == null || lng == null) {
-      const hit = (await searchPlaces(`${raw.name} ${input.destination}`.trim(), input.lang))[0];
-      lat = hit?.lat ?? 0;
-      lng = hit?.lng ?? 0;
+  const userProvidedBases = !input.letAiChooseBases && input.bases.some((b) => b.name.trim().length > 0);
+  let resolvedBases: BaseAccommodation[] = [];
+
+  if (userProvidedBases) {
+    for (let i = 0; i < input.bases.length; i++) {
+      const raw = input.bases[i];
+      if (!raw.name.trim()) continue;
+      let lat = raw.lat;
+      let lng = raw.lng;
+      if (lat == null || lng == null) {
+        const hit = (await searchPlaces(`${raw.name} ${input.destination}`.trim(), input.lang))[0];
+        lat = hit?.lat ?? 0;
+        lng = hit?.lng ?? 0;
+      }
+      resolvedBases.push({
+        id: raw.id || uid('base'),
+        name: raw.name.trim(),
+        areaLabel: raw.areaLabel.trim() || input.destination,
+        checkIn: raw.checkIn || input.startDate,
+        checkOut: raw.checkOut || input.endDate,
+        lat,
+        lng,
+        color: BASE_COLORS[i % BASE_COLORS.length],
+        privateAddress: raw.privateAddress?.trim() || undefined,
+        bookingRef: raw.bookingRef?.trim() || undefined,
+        mapsQuery: `${raw.name} ${input.destination}`.trim(),
+      });
     }
-    resolvedBases.push({
-      id: raw.id || uid('base'),
-      name: raw.name.trim() || input.destination,
-      areaLabel: raw.areaLabel.trim() || input.destination,
-      checkIn: raw.checkIn || input.startDate,
-      checkOut: raw.checkOut || input.endDate,
-      lat,
-      lng,
-      color: BASE_COLORS[i % BASE_COLORS.length],
-      privateAddress: raw.privateAddress?.trim() || undefined,
-      bookingRef: raw.bookingRef?.trim() || undefined,
-      mapsQuery: `${raw.name} ${input.destination}`.trim(),
-    });
   }
 
   onProgress?.('progressAI');
   const dates = enumerateDates(input.startDate, input.endDate);
+  const optimizeTravel = input.optimizeTravelTime !== false;
+  const basesSection =
+    resolvedBases.length > 0
+      ? `User's booked bases (use these exact bases):\n${resolvedBases.map((b) => `- ${b.name} (${b.areaLabel}): ${b.checkIn} to ${b.checkOut} [${b.lat.toFixed(3)}, ${b.lng.toFixed(3)}]`).join('\n')}`
+      : `User has NOT booked bases yet (letAiChooseBases=true): You MUST propose the 1 to 3 geographically optimal bases in "recommendedBases" covering ${input.startDate} to ${input.endDate} to minimize daily driving/transit times.`;
+
   const userPrompt = `Language: ${input.lang === 'fr' ? 'French' : 'English'}
 Destination: ${input.destination} (${input.country})
 Requested Title: ${input.title || input.destination}
 Dates: ${input.startDate} to ${input.endDate} (${dates.length} days: ${dates.join(', ')})
 Transport Mode: ${input.transportMode}
-Pace: ${input.pace}
+Pace: ${input.pace}${input.pace === 'mixed' ? ' (alternate relaxed recovery days and intense discovery days)' : ''}
+Optimize Travel Time: ${optimizeTravel ? 'YES — STRICTLY cluster stops by sector, zero useless back-and-forth!' : 'Standard'}
 Interests: ${input.interests.join(', ') || 'nature, scenery, authentic dining'}
-Extra wishes: ${input.notes || 'none'}
-Accommodations (bases):
-${resolvedBases.map((b) => `- ${b.name} (${b.areaLabel}): ${b.checkIn} to ${b.checkOut} [${b.lat.toFixed(3)}, ${b.lng.toFixed(3)}]`).join('\n')}`;
+Extra wishes / conversation notes: ${input.notes || 'none'}
+${basesSection}`;
 
   const rawJson = await callLLMJson(SYSTEM_PROMPT, userPrompt, settings);
   const data = parseJsonObject(rawJson);
+
+  // If AI chose the optimal bases, resolve & geocode them now
+  if (resolvedBases.length === 0) {
+    const recBases = Array.isArray(data.recommendedBases)
+      ? (data.recommendedBases as Array<Record<string, unknown>>)
+      : [];
+    for (let i = 0; i < recBases.length; i++) {
+      const rb = recBases[i];
+      const bName = String(rb.name ?? '').trim();
+      if (!bName) continue;
+      let lat = Number(rb.lat);
+      let lng = Number(rb.lng);
+      if (!lat || !lng || Number.isNaN(lat) || Number.isNaN(lng)) {
+        const hit = (await searchPlaces(`${bName} ${input.destination}`.trim(), input.lang))[0];
+        lat = hit?.lat ?? 0;
+        lng = hit?.lng ?? 0;
+      }
+      resolvedBases.push({
+        id: uid('base'),
+        name: bName,
+        areaLabel: String(rb.areaLabel || rb.why || input.destination),
+        checkIn: String(rb.checkIn || input.startDate),
+        checkOut: String(rb.checkOut || input.endDate),
+        lat,
+        lng,
+        color: BASE_COLORS[i % BASE_COLORS.length],
+        mapsQuery: `${bName} ${input.destination}`.trim(),
+      });
+    }
+  }
+
+  // Absolute fallback if still empty
+  if (resolvedBases.length === 0) {
+    const hit = (await searchPlaces(`${input.destination} ${input.country}`.trim(), input.lang))[0];
+    resolvedBases = [
+      {
+        id: uid('base'),
+        name: input.destination,
+        areaLabel: input.country || input.destination,
+        checkIn: input.startDate,
+        checkOut: input.endDate,
+        lat: hit?.lat ?? 46.2,
+        lng: hit?.lng ?? 2.2,
+        color: BASE_COLORS[0],
+        mapsQuery: `${input.destination} ${input.country}`.trim(),
+      },
+    ];
+  }
 
   onProgress?.('progressPhotos');
   const heroQuery = typeof data.heroImageQuery === 'string' ? data.heroImageQuery : `${input.destination} landscape`;
@@ -264,6 +443,11 @@ ${resolvedBases.map((b) => `- ${b.name} (${b.areaLabel}): ${b.checkIn} to ${b.ch
 
       const q = typeof rDay.imageQuery === 'string' ? rDay.imageQuery : `${input.destination} ${String(rDay.title ?? '')}`;
       const photo = idx < 8 ? await findBestPhoto(q, input.destination) : null;
+      const rawPace = String(rDay.dayPace ?? '');
+      const dayPace: TripDay['dayPace'] =
+        rawPace === 'relaxed' || rawPace === 'balanced' || rawPace === 'intense'
+          ? rawPace
+          : undefined;
 
       return {
         id: `day-${idx + 1}`,
@@ -273,6 +457,7 @@ ${resolvedBases.map((b) => `- ${b.name} (${b.areaLabel}): ${b.checkIn} to ${b.ch
         baseId: base.id,
         baseName: base.name,
         title: String(rDay.title ?? base.name),
+        dayPace,
         imageUrl: photo?.thumbUrl || heroPhoto?.thumbUrl || '',
         imageCaption: photo?.caption || heroPhoto?.caption || '',
         slots: Array.isArray(rDay.slots)

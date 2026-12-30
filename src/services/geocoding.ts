@@ -69,18 +69,15 @@ export function haversineKm(lat1: number, lng1: number, lat2: number, lng2: numb
   return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-export function estimateTravelTime(
+export function estimateSegmentMinutes(
   lat1: number,
   lng1: number,
   lat2: number,
   lng2: number,
   mode: TransportMode = 'car',
-  lang: 'fr' | 'en' = 'fr',
-): string {
+): number {
   const straightKm = haversineKm(lat1, lng1, lat2, lng2);
-  if (straightKm < 0.8) {
-    return lang === 'fr' ? 'Sur place' : 'On site';
-  }
+  if (straightKm < 0.8) return 0;
 
   const profiles: Record<TransportMode, { factor: number; speedKmh: number }> = {
     car: { factor: 1.35, speedKmh: 55 },
@@ -91,14 +88,27 @@ export function estimateTravelTime(
 
   const p = profiles[mode] ?? profiles.car;
   const roadKm = straightKm * p.factor;
-  const mins = Math.max(3, Math.round((roadKm / p.speedKmh) * 60 / 5) * 5);
+  return Math.max(5, Math.round(((roadKm / p.speedKmh) * 60) / 5) * 5);
+}
 
-  if (mins < 60) {
-    return `${mins} min`;
-  }
+export function formatDurationMinutes(mins: number, lang: 'fr' | 'en' = 'fr'): string {
+  if (mins <= 0) return lang === 'fr' ? 'Sur place' : 'On site';
+  if (mins < 60) return `${mins} min`;
   const h = Math.floor(mins / 60);
   const m = mins % 60;
   return m === 0 ? `${h}h` : `${h}h${String(m).padStart(2, '0')}`;
+}
+
+export function estimateTravelTime(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number,
+  mode: TransportMode = 'car',
+  lang: 'fr' | 'en' = 'fr',
+): string {
+  const mins = estimateSegmentMinutes(lat1, lng1, lat2, lng2, mode);
+  return formatDurationMinutes(mins, lang);
 }
 
 export function mapsSearchUrl(query: string): string {

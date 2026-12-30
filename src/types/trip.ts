@@ -1,5 +1,6 @@
 export type TransportMode = 'car' | 'transit' | 'mixed' | 'walking';
-export type TripPace = 'relaxed' | 'balanced' | 'active';
+export type TripPace = 'relaxed' | 'balanced' | 'active' | 'mixed';
+export type DayPace = 'relaxed' | 'balanced' | 'intense';
 export type AIProvider = 'discovery' | 'proxy' | 'gemini' | 'openai';
 export type ChecklistCategory = 'booking' | 'transport' | 'packing' | 'other';
 export type MapPointType = 'base' | 'stop' | 'backup';
@@ -74,6 +75,7 @@ export interface TripDay {
   baseId: string;
   baseName: string;
   title: string;
+  dayPace?: DayPace;
   imageUrl?: string;
   imageCaption?: string;
   weather?: DayWeather;
@@ -171,6 +173,7 @@ export interface Trip {
   endDate: string;
   transportMode: TransportMode;
   pace: TripPace;
+  optimizeTravelTime?: boolean;
   heroImageUrl: string;
   heroImageCaption?: string;
   bases: BaseAccommodation[];
@@ -210,6 +213,8 @@ export interface WizardInput {
   endDate: string;
   transportMode: TransportMode;
   pace: TripPace;
+  optimizeTravelTime?: boolean;
+  letAiChooseBases?: boolean;
   interests: string[];
   notes: string;
   bases: WizardBaseInput[];

@@ -20,7 +20,7 @@ import {
 import type { AISettings, Trip, TripDay } from '../types/trip';
 import { uid } from '../types/trip';
 import { fetchTripWeather } from '../services/weather';
-import { mapsCoordsUrl, mapsSearchUrl } from '../services/geocoding';
+import { estimateSegmentMinutes, formatDurationMinutes, mapsCoordsUrl, mapsSearchUrl } from '../services/geocoding';
 import { useI18n } from '../i18n/useI18n';
 import { DayCard } from './DayCard';
 import { MapView } from './MapView';
@@ -369,24 +369,44 @@ export function TripView({
           </div>
 
           <div className="stack-md">
-            {visibleDays.map((day) => (
-              <DayCard
-                key={day.id}
-                day={day}
-                baseColor={baseColor(day.baseId)}
-                destination={trip.destination}
-                editMode={editMode}
-                onUpdate={handleUpdateDay}
-                onDeleteDay={() =>
-                  onUpdateTrip({
-                    ...trip,
-                    days: trip.days.filter((d) => d.id !== day.id),
-                    updatedAt: new Date().toISOString(),
-                  })
+            {visibleDays.map((day) => {
+              const routeIds = trip.dayRoutes[day.id] ?? [];
+              let totalMins = 0;
+              if (routeIds.length >= 2) {
+                const ptMap = new Map(trip.mapPoints.map((p) => [p.id, p]));
+                for (let i = 0; i < routeIds.length - 1; i++) {
+                  const a = ptMap.get(routeIds[i]);
+                  const b = ptMap.get(routeIds[i + 1]);
+                  if (a && b) {
+                    totalMins += estimateSegmentMinutes(a.lat, a.lng, b.lat, b.lng, trip.transportMode);
+                  }
                 }
-                onLightbox={(src, caption) => setLightbox({ src, caption })}
-              />
-            ))}
+              }
+              const dailyTravelLabel =
+                totalMins > 0
+                  ? `~${formatDurationMinutes(totalMins, lang)} ${lang === 'fr' ? 'de trajet' : 'travel'}`
+                  : undefined;
+
+              return (
+                <DayCard
+                  key={day.id}
+                  day={day}
+                  baseColor={baseColor(day.baseId)}
+                  dailyTravelLabel={dailyTravelLabel}
+                  destination={trip.destination}
+                  editMode={editMode}
+                  onUpdate={handleUpdateDay}
+                  onDeleteDay={() =>
+                    onUpdateTrip({
+                      ...trip,
+                      days: trip.days.filter((d) => d.id !== day.id),
+                      updatedAt: new Date().toISOString(),
+                    })
+                  }
+                  onLightbox={(src, caption) => setLightbox({ src, caption })}
+                />
+              );
+            })}
           </div>
         </section>
       )}

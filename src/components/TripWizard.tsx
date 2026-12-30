@@ -1,10 +1,10 @@
-import { useState } from 'react';
-import { Loader2, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Loader2, MessageSquare, Mic, MicOff, Plus, Send, SlidersHorizontal, Sparkles, Trash2, X } from 'lucide-react';
 import type { AISettings, GeocodedPlace, TransportMode, Trip, TripPace, WizardBaseInput, WizardInput } from '../types/trip';
 import { uid } from '../types/trip';
 import { searchPlaces } from '../services/geocoding';
 import { createBlankTrip, generateDiscoveryTrip } from '../services/discoveryPlanner';
-import { generateAITrip, isAIConfigured } from '../services/aiPlanner';
+import { generateAITrip, isAIConfigured, runTripInterviewTurn, type InterviewMessage } from '../services/aiPlanner';
 import { useI18n } from '../i18n/useI18n';
 import type { TranslationKey } from '../i18n/translations';
 
@@ -15,6 +15,26 @@ interface TripWizardProps {
   onOpenSettings: () => void;
   onClose: () => void;
   onToast: (msg: string) => void;
+}
+
+interface BrowserSpeechRecognition extends EventTarget {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string }; isFinal: boolean }> }) => void) | null;
+  onerror: ((ev: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: new () => BrowserSpeechRecognition;
+    webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
+  };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
 const INTEREST_KEYS: Array<{ id: string; key: TranslationKey }> = [
@@ -32,7 +52,7 @@ function defaultDates(): { start: string; end: string } {
   const s = new Date();
   s.setDate(s.getDate() + 14);
   const e = new Date(s);
-  e.setDate(e.getDate() + 4);
+  e.setDate(e.getDate() + 5);
   return {
     start: s.toISOString().slice(0, 10),
     end: e.toISOString().slice(0, 10),
@@ -42,29 +62,253 @@ function defaultDates(): { start: string; end: string } {
 export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, onClose, onToast }: TripWizardProps) {
   const { t, lang } = useI18n();
   const initialDates = defaultDates();
+  const aiReady = isAIConfigured(aiSettings);
+  const speechSupported = Boolean(getSpeechRecognitionCtor());
 
+  // Default to conversational Voice + Chat mode when AI is active
+  const [mode, setMode] = useState<'assistant' | 'form'>(aiReady ? 'assistant' : 'form');
   const [step, setStep] = useState<1 | 2 | 3>(1);
+
+  // Shared trip draft state (synced between Assistant and Form)
   const [destination, setDestination] = useState('');
   const [country, setCountry] = useState('');
   const [title, setTitle] = useState('');
   const [startDate, setStartDate] = useState(initialDates.start);
   const [endDate, setEndDate] = useState(initialDates.end);
   const [transportMode, setTransportMode] = useState<TransportMode>('car');
-  const [pace, setPace] = useState<TripPace>('balanced');
+  const [pace, setPace] = useState<TripPace>('mixed');
+  const [optimizeTravelTime, setOptimizeTravelTime] = useState(true);
+  const [letAiChooseBases, setLetAiChooseBases] = useState(true);
   const [interests, setInterests] = useState<string[]>(['nature', 'hiking', 'food', 'avoidCities']);
   const [notes, setNotes] = useState('');
+  const [bases, setBases] = useState<WizardBaseInput[]>([]);
+
   const [destSuggestions, setDestSuggestions] = useState<GeocodedPlace[]>([]);
   const [baseSuggestions, setBaseSuggestions] = useState<Record<string, GeocodedPlace[]>>({});
 
-  const [bases, setBases] = useState<WizardBaseInput[]>([
-    { id: uid('base'), name: '', areaLabel: '', checkIn: initialDates.start, checkOut: initialDates.end },
+  // Conversational Assistant state
+  const [messages, setMessages] = useState<InterviewMessage[]>([
+    {
+      role: 'assistant',
+      content:
+        lang === 'fr'
+          ? 'Parle-moi de ton voyage au micro ou à l’écrit ! Où veux-tu partir, combien de jours et qu’aimes-tu faire ? Je te poserai ensuite 1 ou 2 questions pour affiner (bases optimales, rythme tranquille/intense, trajets…).'
+          : 'Tell me about your trip by voice or text! Where do you want to go, for how many days, and what do you enjoy? I will ask 1 or 2 follow-up questions to refine bases, pace, and travel time.',
+    },
   ]);
+  const [quickReplies, setQuickReplies] = useState<string[]>(
+    lang === 'fr'
+      ? [
+          '6 jours en Crète en mai, nature & criques',
+          '5 jours en Écosse, châteaux & randos',
+          '1 semaine en Corse, mix jours tranquilles et intenses',
+        ]
+      : [
+          '6 days in Crete in May, nature & coves',
+          '5 days in Scotland, hikes & castles',
+          '1 week in Corsica, mix of relaxed & active days',
+        ],
+  );
+  const [chatInput, setChatInput] = useState('');
+  const [interviewBusy, setInterviewBusy] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [readyToGenerate, setReadyToGenerate] = useState(false);
 
   const [generating, setGenerating] = useState(false);
   const [progressKey, setProgressKey] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState('');
 
-  const aiReady = isAIConfigured(aiSettings);
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, interviewBusy]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
+
+  // Auto-sync return date whenever startDate changes so endDate is NEVER before startDate
+  const handleStartDateChange = (nextStart: string) => {
+    setStartDate(nextStart);
+    if (nextStart && (!endDate || endDate < nextStart)) {
+      setEndDate(nextStart);
+    }
+    setBases((prev) =>
+      prev.map((b) => ({
+        ...b,
+        checkIn: b.checkIn && b.checkIn >= nextStart ? b.checkIn : nextStart,
+        checkOut: b.checkOut && b.checkOut >= nextStart ? b.checkOut : nextStart,
+      })),
+    );
+  };
+
+  const handleEndDateChange = (nextEnd: string) => {
+    if (startDate && nextEnd < startDate) {
+      setEndDate(startDate);
+    } else {
+      setEndDate(nextEnd);
+    }
+  };
+
+  const toggleVoice = () => {
+    if (listening) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setListening(false);
+      return;
+    }
+
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      onToast(
+        lang === 'fr'
+          ? 'La dictée vocale n’est pas supportée sur ce navigateur — utilisez le micro du clavier ou écrivez.'
+          : 'Voice dictation is not supported in this browser — type or use your keyboard mic.',
+      );
+      return;
+    }
+
+    const rec = new Ctor();
+    rec.lang = lang === 'fr' ? 'fr-FR' : 'en-US';
+    rec.continuous = false;
+    rec.interimResults = true;
+    const baseText = chatInput.trim();
+
+    rec.onresult = (ev) => {
+      let transcript = '';
+      for (let i = 0; i < ev.results.length; i++) {
+        transcript += ev.results[i][0].transcript;
+      }
+      setChatInput(baseText ? `${baseText} ${transcript.trim()}` : transcript.trim());
+    };
+    rec.onerror = () => {
+      setListening(false);
+    };
+    rec.onend = () => {
+      setListening(false);
+    };
+
+    recognitionRef.current = rec;
+    setListening(true);
+    try {
+      rec.start();
+    } catch {
+      setListening(false);
+    }
+  };
+
+  const sendChatMessage = async (textOverride?: string) => {
+    const content = (textOverride ?? chatInput).trim();
+    if (!content || interviewBusy) return;
+    if (listening) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setListening(false);
+    }
+
+    setErrorMsg('');
+    setChatInput('');
+    const nextMessages: InterviewMessage[] = [...messages, { role: 'user', content }];
+    setMessages(nextMessages);
+
+    if (!aiReady) {
+      setDestination((prev) => prev || content.slice(0, 40));
+      setNotes((prev) => (prev ? `${prev}\n${content}` : content));
+      setReadyToGenerate(true);
+      setMessages([
+        ...nextMessages,
+        {
+          role: 'assistant',
+          content:
+            lang === 'fr'
+              ? 'Bien noté ! Tu peux passer en mode Formulaire pour ajuster les dates ou cliquer sur Générer.'
+              : 'Got it! Switch to Form mode to adjust dates or click Generate.',
+        },
+      ]);
+      return;
+    }
+
+    setInterviewBusy(true);
+    try {
+      const turn = await runTripInterviewTurn(
+        nextMessages,
+        {
+          destination,
+          country,
+          title,
+          startDate,
+          endDate,
+          transportMode,
+          pace,
+          optimizeTravelTime,
+          letAiChooseBases,
+          interests,
+          bases,
+          notes,
+        },
+        aiSettings,
+        lang,
+      );
+
+      const ex = turn.extracted;
+      if (ex.destination) setDestination(ex.destination);
+      if (ex.country) setCountry(ex.country);
+      if (ex.title) setTitle(ex.title);
+      if (ex.startDate) {
+        setStartDate(ex.startDate);
+        if (ex.endDate && ex.endDate >= ex.startDate) {
+          setEndDate(ex.endDate);
+        } else if (endDate < ex.startDate) {
+          setEndDate(ex.startDate);
+        }
+      } else if (ex.endDate && ex.endDate >= startDate) {
+        setEndDate(ex.endDate);
+      }
+      if (ex.transportMode) setTransportMode(ex.transportMode);
+      if (ex.pace) setPace(ex.pace);
+      if (typeof ex.optimizeTravelTime === 'boolean') setOptimizeTravelTime(ex.optimizeTravelTime);
+      if (typeof ex.letAiChooseBases === 'boolean') setLetAiChooseBases(ex.letAiChooseBases);
+      if (Array.isArray(ex.interests) && ex.interests.length > 0) setInterests(ex.interests);
+      if (ex.notes) setNotes(ex.notes);
+      if (Array.isArray(ex.bases) && ex.bases.length > 0) {
+        setBases(
+          ex.bases.map((b) => ({
+            id: uid('base'),
+            name: b.name,
+            areaLabel: b.areaLabel || ex.destination || destination,
+            checkIn: b.checkIn || ex.startDate || startDate,
+            checkOut: b.checkOut || ex.endDate || endDate,
+          })),
+        );
+        if (ex.letAiChooseBases === false) setLetAiChooseBases(false);
+      }
+
+      setMessages([...nextMessages, { role: 'assistant', content: turn.assistantMessage }]);
+      setQuickReplies(turn.quickReplies);
+      if (turn.readyToGenerate || Boolean(ex.destination || destination)) {
+        setReadyToGenerate(true);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Assistant error';
+      setErrorMsg(msg);
+    } finally {
+      setInterviewBusy(false);
+    }
+  };
 
   const handleDestChange = async (val: string) => {
     setDestination(val);
@@ -82,11 +326,6 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
     if (!title.trim()) {
       setTitle(lang === 'fr' ? `Escapade · ${place.name}` : `${place.name} Trip`);
     }
-    setBases((prev) =>
-      prev.length === 1 && !prev[0].name.trim()
-        ? [{ ...prev[0], name: place.name, areaLabel: place.admin1 || place.country || place.name, lat: place.lat, lng: place.lng, checkIn: startDate, checkOut: endDate }]
-        : prev,
-    );
     setDestSuggestions([]);
   };
 
@@ -115,42 +354,39 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
         setErrorMsg(t('wizardValidationDates'));
         return;
       }
-      setBases((prev) =>
-        prev.map((b, i) => ({
-          ...b,
-          checkIn: i === 0 && !b.checkIn ? startDate : b.checkIn || startDate,
-          checkOut: i === prev.length - 1 ? endDate : b.checkOut || endDate,
-          name: b.name || (i === 0 ? destination : ''),
-          areaLabel: b.areaLabel || destination,
-        })),
-      );
       setStep(2);
     } else if (step === 2) {
-      const valid = bases.some((b) => b.name.trim().length > 0);
-      if (!valid) {
-        setErrorMsg(t('wizardValidationBase'));
-        return;
-      }
+      // Bases are now completely optional!
       setStep(3);
     }
   };
 
-  const buildWizardInput = (): WizardInput => ({
-    destination: destination.trim(),
-    country: country.trim(),
-    title: title.trim() || destination.trim(),
-    startDate,
-    endDate,
-    transportMode,
-    pace,
-    interests,
-    notes: notes.trim(),
-    bases: bases.filter((b) => b.name.trim().length > 0),
-    lang,
-  });
+  const buildWizardInput = (): WizardInput => {
+    const validBases = letAiChooseBases ? [] : bases.filter((b) => b.name.trim().length > 0);
+    const safeEnd = endDate && endDate >= startDate ? endDate : startDate;
+    return {
+      destination: destination.trim(),
+      country: country.trim(),
+      title: title.trim() || destination.trim(),
+      startDate,
+      endDate: safeEnd,
+      transportMode,
+      pace,
+      optimizeTravelTime,
+      letAiChooseBases: letAiChooseBases || validBases.length === 0,
+      interests,
+      notes: notes.trim(),
+      bases: validBases,
+      lang,
+    };
+  };
 
   const handleGenerate = async () => {
     setErrorMsg('');
+    if (!destination.trim()) {
+      setErrorMsg(t('wizardValidationDest'));
+      return;
+    }
     setGenerating(true);
     try {
       const input = buildWizardInput();
@@ -169,11 +405,21 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
   };
 
   const handleCreateManual = async () => {
+    setErrorMsg('');
+    if (!destination.trim()) {
+      setErrorMsg(t('wizardValidationDest'));
+      return;
+    }
     setGenerating(true);
     try {
       const input = buildWizardInput();
       const resolvedBases = [];
-      for (const raw of input.bases) {
+      const sourceBases =
+        input.bases.length > 0
+          ? input.bases
+          : [{ id: uid('base'), name: input.destination, areaLabel: input.country || input.destination, checkIn: input.startDate, checkOut: input.endDate }];
+
+      for (const raw of sourceBases) {
         let lat = raw.lat;
         let lng = raw.lng;
         if (lat == null || lng == null) {
@@ -202,28 +448,48 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
     }
   };
 
+  const paceLabel = (p: TripPace) =>
+    p === 'relaxed'
+      ? lang === 'fr' ? 'Tranquille' : 'Relaxed'
+      : p === 'active'
+        ? lang === 'fr' ? 'Intense' : 'Active'
+        : p === 'mixed'
+          ? lang === 'fr' ? 'Mix tranquille & intense' : 'Relaxed + active mix'
+          : lang === 'fr' ? 'Équilibré' : 'Balanced';
+
   return (
     <div className="modal-overlay" role="dialog" aria-modal="true" onClick={() => !generating && onClose()}>
       <div className="modal-dialog modal-dialog-lg" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h3>{t('wizardTitle')}</h3>
+          <div className="flex-row flex-wrap" style={{ gap: 10 }}>
+            <h3>{t('wizardTitle')}</h3>
+            {!generating && (
+              <div className="wizard-mode-switch" role="tablist">
+                <button
+                  type="button"
+                  className={`wizard-mode-btn flex-row ${mode === 'assistant' ? 'active' : ''}`}
+                  onClick={() => setMode('assistant')}
+                >
+                  <MessageSquare size={13} />
+                  {lang === 'fr' ? 'Voix & Chat IA' : 'Voice & AI Chat'}
+                </button>
+                <button
+                  type="button"
+                  className={`wizard-mode-btn flex-row ${mode === 'form' ? 'active' : ''}`}
+                  onClick={() => setMode('form')}
+                >
+                  <SlidersHorizontal size={13} />
+                  {lang === 'fr' ? 'Formulaire' : 'Form'}
+                </button>
+              </div>
+            )}
+          </div>
           <button type="button" className="btn-icon" disabled={generating} onClick={onClose} aria-label={t('close')}>
             <X size={18} />
           </button>
         </div>
 
         <div className="modal-body">
-          <div className="wizard-steps">
-            {([1, 2, 3] as const).map((s) => (
-              <div key={s} className={`wizard-step ${step === s ? 'active' : step > s ? 'done' : ''}`}>
-                <span className="wizard-step-num">{s}</span>
-                <span className="truncate">
-                  {s === 1 ? t('wizardStep1') : s === 2 ? t('wizardStep2') : t('wizardStep3')}
-                </span>
-              </div>
-            ))}
-          </div>
-
           {errorMsg && (
             <div className="callout callout-warning" style={{ marginBottom: 14 }}>
               <span>{errorMsg}</span>
@@ -240,125 +506,151 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
                 {destination} · {startDate} → {endDate}
               </p>
             </div>
-          ) : step === 1 ? (
+          ) : mode === 'assistant' ? (
             <div className="stack-md">
-              <div className="field autocomplete-wrap">
-                <label className="field-label" htmlFor="wizard-dest-input">{t('destLabel')}</label>
-                <input
-                  id="wizard-dest-input"
-                  className="input"
-                  value={destination}
-                  onChange={(e) => void handleDestChange(e.target.value)}
-                  placeholder={t('destPlaceholder')}
-                  autoFocus
-                />
-                {destSuggestions.length > 0 && (
-                  <div className="autocomplete-menu">
-                    {destSuggestions.map((g) => (
-                      <button
-                        key={`${g.lat}-${g.lng}`}
-                        type="button"
-                        className="autocomplete-item"
-                        onClick={() => handlePickDest(g)}
-                      >
-                        <span className="text-sm font-semibold">{g.name}</span>
-                        <span className="text-xs text-muted">{g.displayName}</span>
-                      </button>
-                    ))}
-                  </div>
+              {/* Live extracted summary strip */}
+              <div className="draft-summary-strip">
+                <span className={`badge ${destination ? 'badge-primary' : 'badge-neutral'}`}>
+                  📍 {destination || (lang === 'fr' ? 'Destination à définir' : 'Destination TBD')}
+                </span>
+                <span className="badge badge-neutral">
+                  📅 {startDate} → {endDate}
+                </span>
+                <span className="badge badge-neutral">
+                  🏡{' '}
+                  {letAiChooseBases || bases.length === 0
+                    ? lang === 'fr' ? 'Bases choisies par l’IA' : 'AI picks best bases'
+                    : bases.map((b) => b.name).join(' · ')}
+                </span>
+                <span className="badge badge-neutral">⚡ {paceLabel(pace)}</span>
+                {optimizeTravelTime && (
+                  <span className="badge badge-primary">
+                    🚗 {lang === 'fr' ? 'Trajets optimisés' : 'Optimized routes'}
+                  </span>
                 )}
               </div>
 
-              <div className="field">
-                <label className="field-label" htmlFor="wizard-title-input">{t('tripTitleLabel')}</label>
-                <input
-                  id="wizard-title-input"
-                  className="input"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder={t('tripTitlePlaceholder')}
-                />
+              {/* Conversation Feed */}
+              <div className="chat-feed">
+                {messages.map((m, idx) => (
+                  <div key={idx} className={`chat-bubble ${m.role}`}>
+                    {m.content}
+                  </div>
+                ))}
+                {interviewBusy && (
+                  <div className="chat-bubble assistant flex-row">
+                    <Loader2 size={14} className="spin text-primary" />
+                    <span className="text-xs text-muted">
+                      {lang === 'fr' ? 'Kora réfléchit…' : 'Kora is thinking…'}
+                    </span>
+                  </div>
+                )}
+                <div ref={chatEndRef} />
               </div>
 
-              <div className="form-grid form-grid-2">
-                <div className="field">
-                  <label className="field-label" htmlFor="wizard-start">{t('startDate')}</label>
-                  <input id="wizard-start" type="date" className="input" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
-                </div>
-                <div className="field">
-                  <label className="field-label" htmlFor="wizard-end">{t('endDate')}</label>
-                  <input id="wizard-end" type="date" className="input" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
-                </div>
-              </div>
-
-              <div className="field">
-                <label className="field-label">{t('transportLabel')}</label>
+              {/* Quick clickable reply chips */}
+              {quickReplies.length > 0 && !interviewBusy && (
                 <div className="flex-row flex-wrap">
-                  {(
-                    [
-                      ['car', 'transportCar'],
-                      ['transit', 'transportTransit'],
-                      ['mixed', 'transportMixed'],
-                      ['walking', 'transportWalking'],
-                    ] as const
-                  ).map(([mode, key]) => (
+                  {quickReplies.map((qr) => (
                     <button
-                      key={mode}
+                      key={qr}
                       type="button"
-                      className={`chip ${transportMode === mode ? 'active' : ''}`}
-                      onClick={() => setTransportMode(mode)}
+                      className="chip"
+                      onClick={() => void sendChatMessage(qr)}
                     >
-                      {t(key)}
+                      {qr}
                     </button>
                   ))}
                 </div>
-              </div>
+              )}
+
+              {/* Voice + Text composer */}
+              <form
+                className="flex-row"
+                style={{ alignItems: 'flex-end', gap: 8 }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void sendChatMessage();
+                }}
+              >
+                <button
+                  type="button"
+                  id="wizard-mic-btn"
+                  className={`mic-btn ${listening ? 'listening' : ''}`}
+                  onClick={toggleVoice}
+                  disabled={interviewBusy}
+                  title={
+                    listening
+                      ? lang === 'fr' ? 'Arrêter la dictée' : 'Stop listening'
+                      : speechSupported
+                        ? lang === 'fr' ? 'Dicter au micro' : 'Speak with microphone'
+                        : lang === 'fr' ? 'Dictée vocale (selon navigateur)' : 'Voice input'
+                  }
+                  aria-label={lang === 'fr' ? 'Dictée vocale' : 'Voice input'}
+                >
+                  {listening ? <MicOff size={19} /> : <Mic size={19} />}
+                </button>
+                <input
+                  id="wizard-chat-input"
+                  className="input"
+                  style={{ flex: 1 }}
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  placeholder={
+                    listening
+                      ? lang === 'fr' ? 'Je t’écoute… parle librement' : 'Listening… speak naturally'
+                      : lang === 'fr'
+                        ? 'Parle au micro ou écris ton envie (destination, durée, rythme)…'
+                        : 'Speak or type your trip idea (destination, duration, vibe)…'
+                  }
+                  disabled={interviewBusy}
+                />
+                <button
+                  type="submit"
+                  id="wizard-chat-send"
+                  className="btn btn-primary"
+                  style={{ height: 42, padding: '0 14px' }}
+                  disabled={!chatInput.trim() || interviewBusy}
+                  aria-label={lang === 'fr' ? 'Envoyer' : 'Send'}
+                >
+                  <Send size={16} />
+                </button>
+              </form>
             </div>
-          ) : step === 2 ? (
-            <div className="stack-md">
-              <p className="text-sm text-secondary">{t('basesExplain')}</p>
-              {bases.map((b, idx) => (
-                <div key={b.id} className="slot-item stack-sm">
-                  <div className="flex-between">
-                    <span className="text-xs font-bold text-primary" style={{ textTransform: 'uppercase' }}>
-                      Base {idx + 1}
+          ) : (
+            /* Classic 3-Step Form Mode */
+            <>
+              <div className="wizard-steps">
+                {([1, 2, 3] as const).map((s) => (
+                  <div key={s} className={`wizard-step ${step === s ? 'active' : step > s ? 'done' : ''}`}>
+                    <span className="wizard-step-num">{s}</span>
+                    <span className="truncate">
+                      {s === 1 ? t('wizardStep1') : s === 2 ? t('wizardStep2') : t('wizardStep3')}
                     </span>
-                    {bases.length > 1 && (
-                      <button
-                        type="button"
-                        className="btn-icon btn-icon-sm"
-                        style={{ color: 'var(--danger)' }}
-                        onClick={() => setBases((prev) => prev.filter((x) => x.id !== b.id))}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    )}
                   </div>
+                ))}
+              </div>
+
+              {step === 1 ? (
+                <div className="stack-md">
                   <div className="field autocomplete-wrap">
-                    <label className="field-label">{t('baseNameLabel')}</label>
+                    <label className="field-label" htmlFor="wizard-dest-input">{t('destLabel')}</label>
                     <input
+                      id="wizard-dest-input"
                       className="input"
-                      value={b.name}
-                      onChange={(e) => void handleBaseNameChange(b.id, e.target.value)}
-                      placeholder={t('baseNamePlaceholder')}
+                      value={destination}
+                      onChange={(e) => void handleDestChange(e.target.value)}
+                      placeholder={t('destPlaceholder')}
+                      autoFocus
                     />
-                    {(baseSuggestions[b.id]?.length ?? 0) > 0 && (
+                    {destSuggestions.length > 0 && (
                       <div className="autocomplete-menu">
-                        {baseSuggestions[b.id].map((g) => (
+                        {destSuggestions.map((g) => (
                           <button
                             key={`${g.lat}-${g.lng}`}
                             type="button"
                             className="autocomplete-item"
-                            onClick={() => {
-                              setBases((prev) =>
-                                prev.map((x) =>
-                                  x.id === b.id
-                                    ? { ...x, name: g.name, areaLabel: g.admin1 || g.country || g.name, lat: g.lat, lng: g.lng }
-                                    : x,
-                                ),
-                              );
-                              setBaseSuggestions((prev) => ({ ...prev, [b.id]: [] }));
-                            }}
+                            onClick={() => handlePickDest(g)}
                           >
                             <span className="text-sm font-semibold">{g.name}</span>
                             <span className="text-xs text-muted">{g.displayName}</span>
@@ -367,155 +659,335 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
                       </div>
                     )}
                   </div>
+
+                  <div className="field">
+                    <label className="field-label" htmlFor="wizard-title-input">{t('tripTitleLabel')}</label>
+                    <input
+                      id="wizard-title-input"
+                      className="input"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      placeholder={t('tripTitlePlaceholder')}
+                    />
+                  </div>
+
                   <div className="form-grid form-grid-2">
                     <div className="field">
-                      <label className="field-label">{t('baseCheckIn')}</label>
+                      <label className="field-label" htmlFor="wizard-start">{t('startDate')}</label>
                       <input
+                        id="wizard-start"
                         type="date"
                         className="input"
-                        value={b.checkIn}
-                        onChange={(e) => setBases((prev) => prev.map((x) => (x.id === b.id ? { ...x, checkIn: e.target.value } : x)))}
+                        value={startDate}
+                        onChange={(e) => handleStartDateChange(e.target.value)}
                       />
                     </div>
                     <div className="field">
-                      <label className="field-label">{t('baseCheckOut')}</label>
+                      <label className="field-label" htmlFor="wizard-end">{t('endDate')}</label>
                       <input
+                        id="wizard-end"
                         type="date"
                         className="input"
-                        value={b.checkOut}
-                        onChange={(e) => setBases((prev) => prev.map((x) => (x.id === b.id ? { ...x, checkOut: e.target.value } : x)))}
-                      />
-                    </div>
-                    <div className="field">
-                      <label className="field-label">{t('baseRefLabel')}</label>
-                      <input
-                        className="input"
-                        value={b.bookingRef || ''}
-                        onChange={(e) => setBases((prev) => prev.map((x) => (x.id === b.id ? { ...x, bookingRef: e.target.value } : x)))}
-                        placeholder={t('optional')}
-                      />
-                    </div>
-                    <div className="field">
-                      <label className="field-label">{t('baseAddressLabel')}</label>
-                      <input
-                        className="input"
-                        value={b.privateAddress || ''}
-                        onChange={(e) => setBases((prev) => prev.map((x) => (x.id === b.id ? { ...x, privateAddress: e.target.value } : x)))}
-                        placeholder={t('optional')}
+                        min={startDate}
+                        value={endDate}
+                        onChange={(e) => handleEndDateChange(e.target.value)}
                       />
                     </div>
                   </div>
-                </div>
-              ))}
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                style={{ alignSelf: 'flex-start' }}
-                onClick={() =>
-                  setBases((prev) => [
-                    ...prev,
-                    { id: uid('base'), name: '', areaLabel: destination, checkIn: startDate, checkOut: endDate },
-                  ])
-                }
-              >
-                <Plus size={14} />
-                {t('addBase')}
-              </button>
-            </div>
-          ) : (
-            <div className="stack-md">
-              <div className="field">
-                <label className="field-label">{t('paceLabel')}</label>
-                <div className="flex-row flex-wrap">
-                  {(
-                    [
-                      ['relaxed', 'paceRelaxed'],
-                      ['balanced', 'paceBalanced'],
-                      ['active', 'paceActive'],
-                    ] as const
-                  ).map(([val, key]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      className={`chip ${pace === val ? 'active' : ''}`}
-                      onClick={() => setPace(val)}
-                    >
-                      {t(key)}
-                    </button>
-                  ))}
-                </div>
-              </div>
 
-              <div className="field">
-                <label className="field-label">{t('interestsLabel')}</label>
-                <div className="flex-row flex-wrap">
-                  {INTEREST_KEYS.map(({ id, key }) => (
-                    <button
-                      key={id}
-                      type="button"
-                      className={`chip ${interests.includes(id) ? 'active' : ''}`}
-                      onClick={() => toggleInterest(id)}
-                    >
-                      {t(key)}
-                    </button>
-                  ))}
+                  <div className="field">
+                    <label className="field-label">{t('transportLabel')}</label>
+                    <div className="flex-row flex-wrap">
+                      {(
+                        [
+                          ['car', 'transportCar'],
+                          ['transit', 'transportTransit'],
+                          ['mixed', 'transportMixed'],
+                          ['walking', 'transportWalking'],
+                        ] as const
+                      ).map(([m, key]) => (
+                        <button
+                          key={m}
+                          type="button"
+                          className={`chip ${transportMode === m ? 'active' : ''}`}
+                          onClick={() => setTransportMode(m)}
+                        >
+                          {t(key)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
-              </div>
+              ) : step === 2 ? (
+                <div className="stack-md">
+                  <div className="callout callout-primary">
+                    <Sparkles size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+                    <label className="flex-row text-sm font-semibold" style={{ cursor: 'pointer', alignItems: 'flex-start' }}>
+                      <input
+                        type="checkbox"
+                        checked={letAiChooseBases}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setLetAiChooseBases(checked);
+                          if (!checked && bases.length === 0) {
+                            setBases([{ id: uid('base'), name: '', areaLabel: destination, checkIn: startDate, checkOut: endDate }]);
+                          }
+                        }}
+                        style={{ accentColor: 'var(--primary)', marginTop: 3 }}
+                      />
+                      <span>
+                        {lang === 'fr'
+                          ? 'Je n’ai pas encore réservé mes logements — laisser l’IA choisir les 1 à 3 meilleures bases pour optimiser les trajets'
+                          : 'I haven’t booked stays yet — let AI recommend the 1–3 best bases to minimize travel time'}
+                      </span>
+                    </label>
+                  </div>
 
-              <div className="field">
-                <label className="field-label">{t('notesLabel')}</label>
-                <textarea
-                  className="textarea"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder={t('notesPlaceholder')}
-                />
-              </div>
-
-              <div className={`callout ${aiReady ? 'callout-primary' : 'callout-info'}`}>
-                <Sparkles size={18} style={{ flexShrink: 0, marginTop: 2 }} />
-                <div className="flex-between flex-wrap" style={{ flex: 1, gap: 8 }}>
-                  <span className="text-xs font-medium">
-                    {managedAi
-                      ? lang === 'fr'
-                        ? 'IA Kora activée — génération sur mesure avec météo live, carte GPS et vraies photos.'
-                        : 'Kora AI active — tailor-made itinerary with live weather, GPS map, and real photos.'
-                      : aiReady
-                        ? t('genModeAI', { provider: aiSettings.provider })
-                        : t('genModeDiscovery')}
-                  </span>
-                  {!managedAi && (
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenSettings}>
-                      {t('configureAI')}
-                    </button>
+                  {!letAiChooseBases && (
+                    <>
+                      <p className="text-sm text-secondary">{t('basesExplain')}</p>
+                      {bases.map((b, idx) => (
+                        <div key={b.id} className="slot-item stack-sm">
+                          <div className="flex-between">
+                            <span className="text-xs font-bold text-primary" style={{ textTransform: 'uppercase' }}>
+                              Base {idx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              className="btn-icon btn-icon-sm"
+                              style={{ color: 'var(--danger)' }}
+                              onClick={() => setBases((prev) => prev.filter((x) => x.id !== b.id))}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                          <div className="field autocomplete-wrap">
+                            <label className="field-label">{t('baseNameLabel')}</label>
+                            <input
+                              className="input"
+                              value={b.name}
+                              onChange={(e) => void handleBaseNameChange(b.id, e.target.value)}
+                              placeholder={t('baseNamePlaceholder')}
+                            />
+                            {(baseSuggestions[b.id]?.length ?? 0) > 0 && (
+                              <div className="autocomplete-menu">
+                                {baseSuggestions[b.id].map((g) => (
+                                  <button
+                                    key={`${g.lat}-${g.lng}`}
+                                    type="button"
+                                    className="autocomplete-item"
+                                    onClick={() => {
+                                      setBases((prev) =>
+                                        prev.map((x) =>
+                                          x.id === b.id
+                                            ? { ...x, name: g.name, areaLabel: g.admin1 || g.country || g.name, lat: g.lat, lng: g.lng }
+                                            : x,
+                                        ),
+                                      );
+                                      setBaseSuggestions((prev) => ({ ...prev, [b.id]: [] }));
+                                    }}
+                                  >
+                                    <span className="text-sm font-semibold">{g.name}</span>
+                                    <span className="text-xs text-muted">{g.displayName}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                          <div className="form-grid form-grid-2">
+                            <div className="field">
+                              <label className="field-label">{t('baseCheckIn')}</label>
+                              <input
+                                type="date"
+                                className="input"
+                                min={startDate}
+                                max={endDate}
+                                value={b.checkIn}
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  setBases((prev) =>
+                                    prev.map((x) =>
+                                      x.id === b.id
+                                        ? { ...x, checkIn: v, checkOut: x.checkOut < v ? v : x.checkOut }
+                                        : x,
+                                    ),
+                                  );
+                                }}
+                              />
+                            </div>
+                            <div className="field">
+                              <label className="field-label">{t('baseCheckOut')}</label>
+                              <input
+                                type="date"
+                                className="input"
+                                min={b.checkIn || startDate}
+                                max={endDate}
+                                value={b.checkOut}
+                                onChange={(e) => setBases((prev) => prev.map((x) => (x.id === b.id ? { ...x, checkOut: e.target.value } : x)))}
+                              />
+                            </div>
+                            <div className="field">
+                              <label className="field-label">{t('baseRefLabel')}</label>
+                              <input
+                                className="input"
+                                value={b.bookingRef || ''}
+                                onChange={(e) => setBases((prev) => prev.map((x) => (x.id === b.id ? { ...x, bookingRef: e.target.value } : x)))}
+                                placeholder={t('optional')}
+                              />
+                            </div>
+                            <div className="field">
+                              <label className="field-label">{t('baseAddressLabel')}</label>
+                              <input
+                                className="input"
+                                value={b.privateAddress || ''}
+                                onChange={(e) => setBases((prev) => prev.map((x) => (x.id === b.id ? { ...x, privateAddress: e.target.value } : x)))}
+                                placeholder={t('optional')}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        style={{ alignSelf: 'flex-start' }}
+                        onClick={() =>
+                          setBases((prev) => [
+                            ...prev,
+                            { id: uid('base'), name: '', areaLabel: destination, checkIn: startDate, checkOut: endDate },
+                          ])
+                        }
+                      >
+                        <Plus size={14} />
+                        {t('addBase')}
+                      </button>
+                    </>
                   )}
                 </div>
-              </div>
-            </div>
+              ) : (
+                <div className="stack-md">
+                  <div className="field">
+                    <label className="field-label">{t('paceLabel')}</label>
+                    <div className="flex-row flex-wrap">
+                      {(
+                        [
+                          ['mixed', 'paceMixed'],
+                          ['balanced', 'paceBalanced'],
+                          ['relaxed', 'paceRelaxed'],
+                          ['active', 'paceActive'],
+                        ] as const
+                      ).map(([val, key]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          className={`chip ${pace === val ? 'active' : ''}`}
+                          onClick={() => setPace(val)}
+                        >
+                          {t(key)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="callout callout-primary">
+                    <label className="flex-row text-sm font-semibold" style={{ cursor: 'pointer', alignItems: 'flex-start' }}>
+                      <input
+                        type="checkbox"
+                        checked={optimizeTravelTime}
+                        onChange={(e) => setOptimizeTravelTime(e.target.checked)}
+                        style={{ accentColor: 'var(--primary)', marginTop: 3 }}
+                      />
+                      <span>
+                        {lang === 'fr'
+                          ? 'Optimiser les temps de transport (regrouper chaque journée par secteur & éviter les allers-retours inutiles)'
+                          : 'Optimize travel time (cluster each day by sector & avoid unnecessary back-and-forth)'}
+                      </span>
+                    </label>
+                  </div>
+
+                  <div className="field">
+                    <label className="field-label">{t('interestsLabel')}</label>
+                    <div className="flex-row flex-wrap">
+                      {INTEREST_KEYS.map(({ id, key }) => (
+                        <button
+                          key={id}
+                          type="button"
+                          className={`chip ${interests.includes(id) ? 'active' : ''}`}
+                          onClick={() => toggleInterest(id)}
+                        >
+                          {t(key)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="field">
+                    <label className="field-label">{t('notesLabel')}</label>
+                    <textarea
+                      className="textarea"
+                      value={notes}
+                      onChange={(e) => setNotes(e.target.value)}
+                      placeholder={t('notesPlaceholder')}
+                    />
+                  </div>
+
+                  <div className={`callout ${aiReady ? 'callout-primary' : 'callout-info'}`}>
+                    <Sparkles size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+                    <div className="flex-between flex-wrap" style={{ flex: 1, gap: 8 }}>
+                      <span className="text-xs font-medium">
+                        {managedAi
+                          ? lang === 'fr'
+                            ? 'IA Kora activée — génération sur mesure avec météo live, carte GPS et vraies photos.'
+                            : 'Kora AI active — tailor-made itinerary with live weather, GPS map, and real photos.'
+                          : aiReady
+                            ? t('genModeAI', { provider: aiSettings.provider })
+                            : t('genModeDiscovery')}
+                      </span>
+                      {!managedAi && (
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenSettings}>
+                          {t('configureAI')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
 
         {!generating && (
           <div className="modal-footer" style={{ justifyContent: 'space-between' }}>
             <div>
-              {step > 1 && (
+              {mode === 'form' && step > 1 && (
                 <button type="button" className="btn btn-ghost" onClick={() => setStep((s) => (s - 1) as 1 | 2)}>
                   {t('prevStep')}
                 </button>
               )}
+              {mode === 'assistant' && (
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setMode('form')}>
+                  {lang === 'fr' ? 'Ajuster dans le formulaire' : 'Fine-tune in form'}
+                </button>
+              )}
             </div>
             <div className="flex-row flex-wrap">
-              {step === 3 && (
+              {mode === 'form' && step === 3 && (
                 <button type="button" className="btn btn-secondary" onClick={() => void handleCreateManual()}>
                   {t('createManualBtn')}
                 </button>
               )}
-              {step < 3 ? (
+              {mode === 'form' && step < 3 ? (
                 <button type="button" id="wizard-next-btn" className="btn btn-primary" onClick={nextStep}>
                   {t('nextStep')}
                 </button>
               ) : (
-                <button type="button" id="wizard-generate-btn" className="btn btn-primary" onClick={() => void handleGenerate()}>
+                <button
+                  type="button"
+                  id="wizard-generate-btn"
+                  className="btn btn-primary"
+                  disabled={interviewBusy || (mode === 'assistant' && !destination.trim() && !readyToGenerate)}
+                  onClick={() => void handleGenerate()}
+                >
                   <Sparkles size={15} />
                   {t('generateBtn')}
                 </button>

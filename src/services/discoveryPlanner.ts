@@ -332,9 +332,10 @@ export async function generateDiscoveryTrip(
   const destGeo = (await searchPlaces(`${input.destination} ${input.country}`.trim(), lang))[0]
     ?? (await searchPlaces(input.destination, lang))[0];
 
+  const rawBases = input.bases.filter((b) => b.name.trim().length > 0);
   const resolvedBases: BaseAccommodation[] = [];
-  for (let i = 0; i < input.bases.length; i++) {
-    const raw = input.bases[i];
+  for (let i = 0; i < rawBases.length; i++) {
+    const raw = rawBases[i];
     let lat = raw.lat;
     let lng = raw.lng;
     if (lat == null || lng == null || Number.isNaN(lat) || Number.isNaN(lng)) {
@@ -355,6 +356,19 @@ export async function generateDiscoveryTrip(
       privateAddress: raw.privateAddress?.trim() || undefined,
       bookingRef: raw.bookingRef?.trim() || undefined,
       mapsQuery: `${raw.name} ${input.destination}`.trim(),
+    });
+  }
+  if (resolvedBases.length === 0) {
+    resolvedBases.push({
+      id: uid('base'),
+      name: input.destination,
+      areaLabel: input.country || input.destination,
+      checkIn: input.startDate,
+      checkOut: input.endDate,
+      lat: destGeo?.lat ?? 46.2,
+      lng: destGeo?.lng ?? 2.2,
+      color: BASE_COLORS[0],
+      mapsQuery: `${input.destination} ${input.country}`.trim(),
     });
   }
 
@@ -379,7 +393,6 @@ export async function generateDiscoveryTrip(
 
   // 4) Build days
   const dates = enumerateDates(input.startDate, input.endDate);
-  const slotsPerDay = input.pace === 'relaxed' ? 1 : input.pace === 'active' ? 3 : 2;
   const periodLabels =
     lang === 'fr'
       ? ['Matin', 'Après-midi', 'Fin de journée']
@@ -407,8 +420,18 @@ export async function generateDiscoveryTrip(
     const pool = poisByBase.get(base.id) ?? [];
     let cursor = poiCursorByBase.get(base.id) ?? 0;
 
+    const slotsForThisDay =
+      input.pace === 'relaxed'
+        ? 1
+        : input.pace === 'active'
+          ? 3
+          : input.pace === 'mixed'
+            ? idx % 2 === 0
+              ? 2
+              : 1
+            : 2;
     const chosen: DiscoveredPOI[] = [];
-    for (let s = 0; s < slotsPerDay; s++) {
+    for (let s = 0; s < slotsForThisDay; s++) {
       if (cursor < pool.length) {
         chosen.push(pool[cursor]);
         cursor++;

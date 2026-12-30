@@ -21,6 +21,7 @@ import { PhotoPickerModal } from './PhotoPickerModal';
 interface DayCardProps {
   day: TripDay;
   baseColor?: string;
+  dailyTravelLabel?: string;
   destination: string;
   editMode: boolean;
   onUpdate: (updated: TripDay) => void;
@@ -31,13 +32,14 @@ interface DayCardProps {
 export function DayCard({
   day,
   baseColor = '#14665c',
+  dailyTravelLabel,
   destination,
   editMode,
   onUpdate,
   onDeleteDay,
   onLightbox,
 }: DayCardProps) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [mealsOpen, setMealsOpen] = useState(false);
   const [backupsOpen, setBackupsOpen] = useState(false);
   const [editingHeader, setEditingHeader] = useState(false);
@@ -171,6 +173,28 @@ export function DayCard({
                   <span className="badge badge-neutral">
                     {day.weather.icon} {day.weather.tempMax}°/{day.weather.tempMin}° · {day.weather.precipProb}%
                     {day.weather.isSeasonalAverage ? ` (${t('seasonalBadge')})` : ''}
+                  </span>
+                )}
+                {day.dayPace && (
+                  <span
+                    className={`badge ${
+                      day.dayPace === 'intense'
+                        ? 'badge-accent'
+                        : day.dayPace === 'relaxed'
+                          ? 'badge-primary'
+                          : 'badge-neutral'
+                    }`}
+                  >
+                    {day.dayPace === 'intense'
+                      ? lang === 'fr' ? '⚡ Intense' : '⚡ Intense'
+                      : day.dayPace === 'relaxed'
+                        ? lang === 'fr' ? '🌿 Tranquille' : '🌿 Relaxed'
+                        : lang === 'fr' ? '⚖️ Équilibrée' : '⚖️ Balanced'}
+                  </span>
+                )}
+                {dailyTravelLabel && (
+                  <span className="badge badge-info">
+                    🚗 {dailyTravelLabel}
                   </span>
                 )}
               </div>
