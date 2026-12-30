@@ -1,9 +1,21 @@
 export type TransportMode = 'car' | 'transit' | 'mixed' | 'walking';
 export type TripPace = 'relaxed' | 'balanced' | 'active' | 'mixed';
 export type DayPace = 'relaxed' | 'balanced' | 'intense';
+export type FoodBudget = 'budget' | 'moderate' | 'gourmet';
 export type AIProvider = 'discovery' | 'proxy' | 'gemini' | 'openai';
 export type ChecklistCategory = 'booking' | 'transport' | 'packing' | 'other';
 export type MapPointType = 'base' | 'stop' | 'backup';
+
+export interface BudgetAssessment {
+  status: 'realistic' | 'tight' | 'unrealistic';
+  userBudget?: number;
+  currency: string;
+  travelersCount: number;
+  estimatedMinTotal: number;
+  breakdown: string;
+  advice: string;
+  alternatives?: string[];
+}
 
 export interface BaseAccommodation {
   id: string;
@@ -174,6 +186,10 @@ export interface Trip {
   transportMode: TransportMode;
   pace: TripPace;
   optimizeTravelTime?: boolean;
+  travelersCount?: number;
+  totalBudget?: number;
+  foodBudget?: FoodBudget;
+  budgetAssessment?: BudgetAssessment;
   heroImageUrl: string;
   heroImageCaption?: string;
   bases: BaseAccommodation[];
@@ -215,6 +231,9 @@ export interface WizardInput {
   pace: TripPace;
   optimizeTravelTime?: boolean;
   letAiChooseBases?: boolean;
+  travelersCount?: number;
+  totalBudget?: number;
+  foodBudget?: FoodBudget;
   interests: string[];
   notes: string;
   bases: WizardBaseInput[];

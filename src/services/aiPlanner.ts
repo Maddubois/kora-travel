@@ -1,4 +1,4 @@
-import type { AISettings, BaseAccommodation, MapPoint, Trip, TripDay, WizardInput } from '../types/trip';
+import type { ActivitySlot, AISettings, BaseAccommodation, BudgetAssessment, MapPoint, Trip, TripDay, WizardInput } from '../types/trip';
 import { uid } from '../types/trip';
 import { searchPlaces } from './geocoding';
 import { fetchTripWeather } from './weather';
@@ -168,6 +168,9 @@ export interface InterviewExtracted {
   pace?: WizardInput['pace'];
   optimizeTravelTime?: boolean;
   letAiChooseBases?: boolean;
+  travelersCount?: number;
+  totalBudget?: number;
+  foodBudget?: WizardInput['foodBudget'];
   interests?: string[];
   notes?: string;
   bases?: Array<{
@@ -188,7 +191,7 @@ export interface InterviewTurnResult {
 const INTERVIEW_SYSTEM_PROMPT = `You are Kora, a friendly, concise travel-planning co-pilot who helps users refine a trip step by step (via voice or text).
 Output strictly ONE valid JSON object (no markdown fences):
 {
-  "assistantMessage": "1 to 3 short warm sentences acknowledging what you understood and asking 1 or 2 natural clarifying questions about what is still missing or useful to refine (dates, whether they already booked bases or want you to suggest 1-3 optimal bases to cut driving time, relaxed vs intense mix, transport, special wishes).",
+  "assistantMessage": "1 to 3 short warm sentences acknowledging what you understood and asking 1 or 2 natural clarifying questions about what is still missing or useful to refine (dates, food budget for everyone, overall budget & number of travelers, whether they already booked bases or want you to suggest 1-3 optimal bases, relaxed vs intense mix, transport).",
   "quickReplies": ["2 to 4 short clickable reply suggestions the user can tap in 1 click"],
   "extracted": {
     "destination": "city/island/region if known",
@@ -200,6 +203,9 @@ Output strictly ONE valid JSON object (no markdown fences):
     "pace": "relaxed|balanced|active|mixed (use 'mixed' when they want a mix of relaxed and intense days)",
     "optimizeTravelTime": true,
     "letAiChooseBases": true,
+    "travelersCount": 2,
+    "totalBudget": 1500,
+    "foodBudget": "budget|moderate|gourmet",
     "interests": ["subset of: nature, hiking, beaches, culture, food, avoidCities, diving, family"],
     "notes": "concise summary of all specific wishes, constraints, or pace preferences mentioned so far",
     "bases": [{ "name": "village/city", "areaLabel": "area", "checkIn": "YYYY-MM-DD", "checkOut": "YYYY-MM-DD" }]
@@ -208,11 +214,11 @@ Output strictly ONE valid JSON object (no markdown fences):
 }
 Rules:
 - Speak in the user's language (French or English).
-- NEVER force the user to provide accommodation bases! If they haven't booked yet, proactively suggest the ideal number of bases (e.g. 2 or 3 bases for a 6-8 day road trip to minimize driving) and set letAiChooseBases=true.
-- If they mention specific bases they already booked, fill extracted.bases and set letAiChooseBases=false.
+- Ask naturally about FOOD BUDGET for everyone (économique / modéré local / gastronomique) and OVERALL BUDGET + number of travelers when not yet mentioned.
+- BUDGET REALISM CHECK: If the user states a totalBudget that is unrealistically low for the destination, duration, and travelers, be honest immediately in assistantMessage: clearly explain it won't be feasible, state the realistic minimum budget for that duration, and propose concrete choices (shorten the trip duration, or adjust stays/transport/food) in quickReplies!
+- NEVER force the user to provide accommodation bases! If they haven't booked yet, proactively suggest the ideal number of bases (e.g. 2 or 3 bases) and set letAiChooseBases=true.
 - Preserve previously extracted fields unless the user changes them.
-- Set readyToGenerate=true as soon as destination is known (even if you still offer 1 optional refinement question).
-- Keep assistantMessage crisp and conversational (no bullet walls).`;
+- Set readyToGenerate=true as soon as destination is known.`;
 
 export async function runTripInterviewTurn(
   messages: InterviewMessage[],
@@ -232,6 +238,9 @@ Current draft state: ${JSON.stringify({
     pace: currentDraft.pace,
     optimizeTravelTime: currentDraft.optimizeTravelTime,
     letAiChooseBases: currentDraft.letAiChooseBases,
+    travelersCount: currentDraft.travelersCount,
+    totalBudget: currentDraft.totalBudget,
+    foodBudget: currentDraft.foodBudget,
     interests: currentDraft.interests,
     bases: currentDraft.bases?.map((b) => ({ name: b.name, checkIn: b.checkIn, checkOut: b.checkOut })),
     notes: currentDraft.notes,
@@ -248,8 +257,8 @@ ${messages.map((m) => `${m.role === 'user' ? 'User' : 'Kora'}: ${m.content}`).jo
       typeof data.assistantMessage === 'string' && data.assistantMessage.trim()
         ? data.assistantMessage.trim()
         : lang === 'fr'
-          ? 'Super ! Dis-moi tes dates ou tes envies particulières, ou clique sur Générer quand tu es prêt.'
-          : 'Great! Share your dates or special wishes, or click Generate whenever you are ready.',
+          ? 'Super ! Dis-moi tes dates, votre budget repas/global ou tes envies, ou clique sur Générer quand tu es prêt.'
+          : 'Great! Share your dates, food/overall budget, or click Generate whenever you are ready.',
     quickReplies: Array.isArray(data.quickReplies)
       ? (data.quickReplies as unknown[]).map((x) => String(x)).filter(Boolean).slice(0, 4)
       : [],
@@ -263,7 +272,15 @@ Output strictly ONE valid JSON object (no markdown fences, no commentary) matchi
 {
   "title": "string",
   "subtitle": "string",
-  "heroImageQuery": "English Wikimedia landscape query e.g. Corsica coast cliffs",
+  "heroImageQuery": "English Wikimedia panoramic landscape query e.g. Corsica coast cliffs sunset",
+  "budgetAssessment": {
+    "status": "realistic|tight|unrealistic",
+    "currency": "€",
+    "estimatedMinTotal": 1400,
+    "breakdown": "Concise breakdown (stays, food, transport, activities) for all travelers",
+    "advice": "Clear honest verdict: if unrealistic, state clearly it is not feasible and give the minimum needed",
+    "alternatives": ["Option 1: shorten to X days to fit budget", "Option 2: adjust stays/transport/meals"]
+  },
   "recommendedBases": [
     { "name": "village or town", "areaLabel": "region/sector", "checkIn": "YYYY-MM-DD", "checkOut": "YYYY-MM-DD", "lat": 0.0, "lng": 0.0, "why": "short rationale" }
   ],
@@ -272,15 +289,27 @@ Output strictly ONE valid JSON object (no markdown fences, no commentary) matchi
       "date": "YYYY-MM-DD",
       "title": "string",
       "dayPace": "relaxed|balanced|intense",
-      "imageQuery": "English landscape photo query for Wikimedia Commons",
+      "imageQuery": "UNIQUE English Wikimedia query for this exact day's zone/subject (scenic landscape for nature days; specific monument/statue/square/historic building for cultural days)",
       "slots": [
-        { "period": "Matin|Après-midi", "title": "string", "duration": "2h", "bookingBadge": "optional", "description": "string", "mapsQuery": "exact place + region" }
+        {
+          "period": "Matin|Après-midi",
+          "title": "string",
+          "duration": "2h",
+          "bookingBadge": "optional e.g. Réserver",
+          "description": "string",
+          "mapsQuery": "exact place + region",
+          "website": "optional official booking URL specific to this country/site (parks, ferries, museums, trains)"
+        }
       ],
       "meals": [
-        { "type": "Midi|Soir", "name": "real authentic restaurant name", "description": "why locals love it + dish", "price": "€€", "mapsQuery": "restaurant name city" }
+        { "type": "Midi — Option 1", "name": "real authentic restaurant name", "description": "why locals love it + dish", "price": "€€", "mapsQuery": "restaurant name city" },
+        { "type": "Midi — Option 2", "name": "second real local lunch option", "description": "alternative style/price", "price": "€", "mapsQuery": "restaurant name city" },
+        { "type": "Soir — Option 1", "name": "real authentic dinner spot", "description": "why locals love it + dish", "price": "€€", "mapsQuery": "restaurant name city" },
+        { "type": "Soir — Option 2", "name": "second real local dinner option", "description": "cozy alternative nearby", "price": "€€", "mapsQuery": "restaurant name city" }
       ],
       "backups": [
-        { "title": "string", "description": "bad-weather or optional bonus", "mapsQuery": "string" }
+        { "title": "Bad-weather backup in same sector", "description": "sheltered cultural/indoor or alternate spot", "mapsQuery": "string" },
+        { "title": "Optional scenic bonus nearby", "description": "extra viewpoint, cove, or village if extra time", "mapsQuery": "string" }
       ]
     }
   ],
@@ -294,30 +323,36 @@ Output strictly ONE valid JSON object (no markdown fences, no commentary) matchi
     { "when": "string", "where": "string", "title": "string", "description": "string", "tag": "string" }
   ],
   "missedClassics": [
-    { "title": "string", "verdict": "string", "why": "string", "swap": "string", "imageQuery": "English query" }
+    { "title": "string", "verdict": "string", "why": "string", "swap": "string", "imageQuery": "UNIQUE English Wikimedia query" }
   ],
   "checklist": [
-    { "label": "string", "category": "booking|transport|packing|other", "url": "optional official URL" }
+    { "label": "string", "category": "booking|transport|packing|other", "url": "official booking URL when applicable" }
   ],
   "practicalTips": [
     { "title": "string", "content": "string" }
   ],
   "quickLinks": [
-    { "label": "string", "url": "https://..." }
+    { "label": "string", "url": "https://... (official country-specific booking portals, ferries, trains, park permits, webcams)" }
   ]
 }
 CRITICAL PLANNING RULES:
-1. TRAVEL TIME OPTIMIZATION (mandatory when optimizeTravelTime=true):
-   - Strictly cluster all stops of each day in the SAME geographical sector near that day's base.
-   - NEVER schedule back-and-forth drives across opposite ends of an island/region on the same day.
-   - Order stops sequentially along a natural loop or transfer route.
-   - If the user did NOT lock bases (letAiChooseBases=true), design 1 to 3 strategically placed bases in "recommendedBases" covering the exact trip dates so daily travel stays minimal (ideally <= 35-45 min per leg).
-2. VARIABLE PACE:
-   - Always label each day with "dayPace": "relaxed" | "balanced" | "intense".
-   - If Pace is "mixed", deliberately alternate intense highlight days (2-3 strong stops or longer hike) with relaxed recovery days (gentle morning, short walk, scenic café/beach).
-3. AUTHENTICITY & QUALITY:
-   - Write all human text in the requested language. Keep imageQuery fields in English for best Wikimedia Commons results.
-   - Prioritize real, well-known local restaurants (avoid tourist traps), honest missed classics, and seasonal/cultural traditions happening during the user's exact dates.`;
+1. UNIQUE, SUBJECT-AWARE PHOTO QUERIES:
+   - Every single day and missedClassic MUST have a DIFFERENT, specific English "imageQuery".
+   - For nature/coast/mountain days: query a famous scenic landscape of that exact zone (e.g. "Capo Rosso Corsica cliffs sea landscape").
+   - For cultural/city/heritage days: query the iconic monument, statue, historic square, or building visited (e.g. "Bonifacio citadel cliffs Corsica" or "Piazza Navona Rome fountain").
+2. MEALS & BACKUPS QUOTAS (STRICT):
+   - Every day MUST include 4 meal entries: 2 distinct lunch proposals (Midi — Option 1 & Option 2) AND 2 distinct dinner proposals (Soir — Option 1 & Option 2) matched to the user's food budget (budget=€, moderate=€€, gourmet=€€€).
+   - Every day MUST include at least 2 distinct backup/bonus ideas in "backups" (1 rainy-day/sheltered alternative + 1 scenic bonus in the same sector).
+3. BUDGET REALISM CHECK:
+   - Always fill "budgetAssessment" with realistic local estimates for the given travelersCount and duration.
+   - If userBudget is provided and below estimatedMinTotal * 0.85, set status="unrealistic", clearly explain why it's not feasible, state estimatedMinTotal, and provide 2-3 concrete alternatives (shorten duration, adjust accommodation/transport/food).
+4. TRAVEL TIME OPTIMIZATION (mandatory when optimizeTravelTime=true):
+   - Strictly cluster all stops of each day in the SAME geographical sector near that day's base; zero back-and-forth across opposite ends of a region.
+   - If letAiChooseBases=true, design 1 to 3 strategically placed bases in "recommendedBases" covering the exact trip dates.
+5. COUNTRY-SPECIFIC OFFICIAL BOOKING LINKS:
+   - Include real official local booking URLs (national parks, trail permits, ferries, trains, museums) in slot.website, quickLinks, and checklist.url.
+6. VARIABLE PACE:
+   - Label each day with "dayPace": "relaxed" | "balanced" | "intense". For "mixed" pace, alternate intense highlight days and relaxed days.`;
 
 export async function generateAITrip(
   input: WizardInput,
@@ -364,10 +399,21 @@ export async function generateAITrip(
       ? `User's booked bases (use these exact bases):\n${resolvedBases.map((b) => `- ${b.name} (${b.areaLabel}): ${b.checkIn} to ${b.checkOut} [${b.lat.toFixed(3)}, ${b.lng.toFixed(3)}]`).join('\n')}`
       : `User has NOT booked bases yet (letAiChooseBases=true): You MUST propose the 1 to 3 geographically optimal bases in "recommendedBases" covering ${input.startDate} to ${input.endDate} to minimize daily driving/transit times.`;
 
+  const travelersCount = input.travelersCount || 2;
+  const foodBudgetLabel =
+    input.foodBudget === 'budget'
+      ? 'Budget / street-food & simple local eateries (€)'
+      : input.foodBudget === 'gourmet'
+        ? 'Gourmet / fine local dining (€€€)'
+        : 'Moderate / authentic local restaurants (€€)';
+
   const userPrompt = `Language: ${input.lang === 'fr' ? 'French' : 'English'}
 Destination: ${input.destination} (${input.country})
 Requested Title: ${input.title || input.destination}
 Dates: ${input.startDate} to ${input.endDate} (${dates.length} days: ${dates.join(', ')})
+Travelers: ${travelersCount} person(s)
+Total Budget (all travelers combined): ${input.totalBudget ? `${input.totalBudget} €` : 'not specified (estimate a realistic minimum)'}
+Food Budget (for everyone): ${foodBudgetLabel}
 Transport Mode: ${input.transportMode}
 Pace: ${input.pace}${input.pace === 'mixed' ? ' (alternate relaxed recovery days and intense discovery days)' : ''}
 Optimize Travel Time: ${optimizeTravel ? 'YES — STRICTLY cluster stops by sector, zero useless back-and-forth!' : 'Standard'}
@@ -427,71 +473,74 @@ ${basesSection}`;
   }
 
   onProgress?.('progressPhotos');
+  // Strict deduplication set so NO two days/hero/classics ever reuse the same photo
+  const usedPhotoUrls = new Set<string>();
   const heroQuery = typeof data.heroImageQuery === 'string' ? data.heroImageQuery : `${input.destination} landscape`;
-  const heroPhoto = await findBestPhoto(heroQuery, input.destination);
+  const heroPhoto = await findBestPhoto(heroQuery, input.destination, usedPhotoUrls);
 
   const locale = input.lang === 'fr' ? 'fr-FR' : 'en-US';
   const rawDays = Array.isArray(data.days) ? (data.days as Array<Record<string, unknown>>) : [];
 
-  const days: TripDay[] = await Promise.all(
-    dates.map(async (iso, idx) => {
-      const rDay = rawDays[idx] ?? {};
-      const base = assignBaseForDate(iso, resolvedBases);
-      const dObj = new Date(`${iso}T12:00:00Z`);
-      const wdShort = new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(dObj).replace('.', '');
-      const fullRaw = new Intl.DateTimeFormat(locale, { weekday: 'long', day: 'numeric', month: 'long' }).format(dObj);
+  const days: TripDay[] = [];
+  for (let idx = 0; idx < dates.length; idx++) {
+    const iso = dates[idx];
+    const rDay = rawDays[idx] ?? {};
+    const base = assignBaseForDate(iso, resolvedBases);
+    const dObj = new Date(`${iso}T12:00:00Z`);
+    const wdShort = new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(dObj).replace('.', '');
+    const fullRaw = new Intl.DateTimeFormat(locale, { weekday: 'long', day: 'numeric', month: 'long' }).format(dObj);
 
-      const q = typeof rDay.imageQuery === 'string' ? rDay.imageQuery : `${input.destination} ${String(rDay.title ?? '')}`;
-      const photo = idx < 8 ? await findBestPhoto(q, input.destination) : null;
-      const rawPace = String(rDay.dayPace ?? '');
-      const dayPace: TripDay['dayPace'] =
-        rawPace === 'relaxed' || rawPace === 'balanced' || rawPace === 'intense'
-          ? rawPace
-          : undefined;
+    const q = typeof rDay.imageQuery === 'string' ? rDay.imageQuery : `${base.name} ${input.destination} landscape`;
+    const photo = await findBestPhoto(q, `${base.name} ${input.destination}`, usedPhotoUrls);
+    const rawPace = String(rDay.dayPace ?? '');
+    const dayPace: TripDay['dayPace'] =
+      rawPace === 'relaxed' || rawPace === 'balanced' || rawPace === 'intense'
+        ? rawPace
+        : undefined;
 
-      return {
-        id: `day-${idx + 1}`,
-        date: iso,
-        shortLabel: `${wdShort.charAt(0).toUpperCase()}${wdShort.slice(1)}. ${dObj.getUTCDate()}`,
-        fullLabel: `${fullRaw.charAt(0).toUpperCase()}${fullRaw.slice(1)}`,
-        baseId: base.id,
-        baseName: base.name,
-        title: String(rDay.title ?? base.name),
-        dayPace,
-        imageUrl: photo?.thumbUrl || heroPhoto?.thumbUrl || '',
-        imageCaption: photo?.caption || heroPhoto?.caption || '',
-        slots: Array.isArray(rDay.slots)
-          ? (rDay.slots as Array<Record<string, unknown>>).map((s) => ({
-              id: uid('slot'),
-              period: String(s.period ?? ''),
-              title: String(s.title ?? ''),
-              duration: s.duration ? String(s.duration) : undefined,
-              bookingBadge: s.bookingBadge ? String(s.bookingBadge) : undefined,
-              description: String(s.description ?? ''),
-              mapsQuery: s.mapsQuery ? String(s.mapsQuery) : undefined,
-            }))
-          : [],
-        meals: Array.isArray(rDay.meals)
-          ? (rDay.meals as Array<Record<string, unknown>>).map((m) => ({
-              id: uid('meal'),
-              type: String(m.type ?? ''),
-              name: String(m.name ?? ''),
-              description: String(m.description ?? ''),
-              price: m.price ? String(m.price) : undefined,
-              mapsQuery: m.mapsQuery ? String(m.mapsQuery) : undefined,
-            }))
-          : [],
-        backups: Array.isArray(rDay.backups)
-          ? (rDay.backups as Array<Record<string, unknown>>).map((bk) => ({
-              id: uid('bk'),
-              title: String(bk.title ?? ''),
-              description: String(bk.description ?? ''),
-              mapsQuery: bk.mapsQuery ? String(bk.mapsQuery) : undefined,
-            }))
-          : [],
-      };
-    }),
-  );
+    days.push({
+      id: `day-${idx + 1}`,
+      date: iso,
+      shortLabel: `${wdShort.charAt(0).toUpperCase()}${wdShort.slice(1)}. ${dObj.getUTCDate()}`,
+      fullLabel: `${fullRaw.charAt(0).toUpperCase()}${fullRaw.slice(1)}`,
+      baseId: base.id,
+      baseName: base.name,
+      title: String(rDay.title ?? base.name),
+      dayPace,
+      imageUrl: photo?.thumbUrl || '',
+      imageCaption: photo?.caption || String(rDay.title ?? base.name),
+      slots: Array.isArray(rDay.slots)
+        ? (rDay.slots as Array<Record<string, unknown>>).map((s) => ({
+            id: uid('slot'),
+            period: String(s.period ?? ''),
+            title: String(s.title ?? ''),
+            duration: s.duration ? String(s.duration) : undefined,
+            bookingBadge: s.bookingBadge ? String(s.bookingBadge) : undefined,
+            description: String(s.description ?? ''),
+            mapsQuery: s.mapsQuery ? String(s.mapsQuery) : undefined,
+            website: typeof s.website === 'string' && /^https?:\/\//i.test(s.website) ? s.website : undefined,
+          }))
+        : [],
+      meals: Array.isArray(rDay.meals)
+        ? (rDay.meals as Array<Record<string, unknown>>).map((m) => ({
+            id: uid('meal'),
+            type: String(m.type ?? ''),
+            name: String(m.name ?? ''),
+            description: String(m.description ?? ''),
+            price: m.price ? String(m.price) : undefined,
+            mapsQuery: m.mapsQuery ? String(m.mapsQuery) : undefined,
+          }))
+        : [],
+      backups: Array.isArray(rDay.backups)
+        ? (rDay.backups as Array<Record<string, unknown>>).map((bk) => ({
+            id: uid('bk'),
+            title: String(bk.title ?? ''),
+            description: String(bk.description ?? ''),
+            mapsQuery: bk.mapsQuery ? String(bk.mapsQuery) : undefined,
+          }))
+        : [],
+    });
+  }
 
   // Build map points & routes
   const mapPoints: MapPoint[] = resolvedBases.map((b) => ({
@@ -546,21 +595,41 @@ ${basesSection}`;
   onProgress?.('progressFinalize');
   const now = new Date().toISOString();
 
-  const missedClassics = Array.isArray(data.missedClassics)
-    ? await Promise.all(
-        (data.missedClassics as Array<Record<string, unknown>>).slice(0, 8).map(async (mc) => {
-          const p = typeof mc.imageQuery === 'string' ? await findBestPhoto(mc.imageQuery, input.destination) : null;
-          return {
-            id: uid('mc'),
-            title: String(mc.title ?? ''),
-            verdict: String(mc.verdict ?? ''),
-            imageUrl: p?.thumbUrl || heroPhoto?.thumbUrl,
-            why: String(mc.why ?? ''),
-            swap: String(mc.swap ?? ''),
-          };
-        }),
-      )
-    : [];
+  const missedClassics: Trip['missedClassics'] = [];
+  if (Array.isArray(data.missedClassics)) {
+    for (const mc of (data.missedClassics as Array<Record<string, unknown>>).slice(0, 8)) {
+      const q = typeof mc.imageQuery === 'string' ? mc.imageQuery : `${String(mc.title ?? '')} ${input.destination}`;
+      const p = await findBestPhoto(q, input.destination, usedPhotoUrls);
+      missedClassics.push({
+        id: uid('mc'),
+        title: String(mc.title ?? ''),
+        verdict: String(mc.verdict ?? ''),
+        imageUrl: p?.thumbUrl || undefined,
+        why: String(mc.why ?? ''),
+        swap: String(mc.swap ?? ''),
+      });
+    }
+  }
+
+  let budgetAssessment: BudgetAssessment | undefined;
+  if (data.budgetAssessment && typeof data.budgetAssessment === 'object') {
+    const ba = data.budgetAssessment as Record<string, unknown>;
+    const rawStatus = String(ba.status ?? 'realistic');
+    const status: BudgetAssessment['status'] =
+      rawStatus === 'unrealistic' || rawStatus === 'tight' ? rawStatus : 'realistic';
+    budgetAssessment = {
+      status,
+      userBudget: input.totalBudget,
+      currency: String(ba.currency || '€'),
+      travelersCount,
+      estimatedMinTotal: Math.max(0, Number(ba.estimatedMinTotal) || 0),
+      breakdown: String(ba.breakdown || ''),
+      advice: String(ba.advice || ''),
+      alternatives: Array.isArray(ba.alternatives)
+        ? (ba.alternatives as unknown[]).map((x) => String(x)).filter(Boolean)
+        : undefined,
+    };
+  }
 
   return {
     id: uid('trip'),
@@ -573,6 +642,11 @@ ${basesSection}`;
     endDate: input.endDate,
     transportMode: input.transportMode,
     pace: input.pace,
+    optimizeTravelTime: optimizeTravel,
+    travelersCount,
+    totalBudget: input.totalBudget,
+    foodBudget: input.foodBudget,
+    budgetAssessment,
     heroImageUrl: heroPhoto?.thumbUrl || daysWithWeather[0]?.imageUrl || '',
     heroImageCaption: heroPhoto?.caption || input.destination,
     bases: resolvedBases,
@@ -645,6 +719,53 @@ ${basesSection}`;
     createdAt: now,
     updatedAt: now,
   };
+}
+
+export async function suggestSlotReplacements(
+  trip: Trip,
+  day: TripDay,
+  slot: ActivitySlot,
+  reason: string,
+  settings: AISettings,
+  lang: 'fr' | 'en',
+): Promise<ActivitySlot[]> {
+  const sys = `You are Kora, a local travel expert. Propose strictly 3 realistic replacement half-day activities in the SAME geographical sector as the user's base for that day (no long back-and-forth drives).
+Return strictly ONE valid JSON object:
+{
+  "options": [
+    {
+      "period": "${slot.period}",
+      "title": "string",
+      "duration": "1h30–2h",
+      "bookingBadge": "optional",
+      "description": "Why this is a great replacement right now",
+      "mapsQuery": "exact place + region",
+      "website": "optional official booking URL"
+    }
+  ]
+}
+Language: ${lang === 'fr' ? 'French' : 'English'}. Never repeat activities already planned in this trip.`;
+
+  const existingTitles = trip.days.flatMap((d) => d.slots.map((s) => s.title)).join(', ');
+  const prompt = `Destination: ${trip.destination} (${trip.country})
+Day: ${day.fullLabel} · Base for this day: ${day.baseName}
+Original activity being replaced (${slot.period}): ${slot.title}
+User's reason for replacing: ${reason}
+Already planned activities to avoid duplicating: ${existingTitles}`;
+
+  const raw = await callLLMJson(sys, prompt, settings);
+  const data = parseJsonObject(raw);
+  const opts = Array.isArray(data.options) ? (data.options as Array<Record<string, unknown>>) : [];
+  return opts.slice(0, 3).map((o) => ({
+    id: uid('slot'),
+    period: String(o.period || slot.period),
+    title: String(o.title || ''),
+    duration: o.duration ? String(o.duration) : undefined,
+    bookingBadge: o.bookingBadge ? String(o.bookingBadge) : undefined,
+    description: String(o.description || ''),
+    mapsQuery: o.mapsQuery ? String(o.mapsQuery) : undefined,
+    website: typeof o.website === 'string' && /^https?:\/\//i.test(o.website) ? o.website : undefined,
+  }));
 }
 
 export async function enhanceTripWithAI(

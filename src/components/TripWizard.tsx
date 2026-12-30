@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, MessageSquare, Mic, MicOff, Plus, Send, SlidersHorizontal, Sparkles, Trash2, X } from 'lucide-react';
-import type { AISettings, GeocodedPlace, TransportMode, Trip, TripPace, WizardBaseInput, WizardInput } from '../types/trip';
+import type { AISettings, FoodBudget, GeocodedPlace, TransportMode, Trip, TripPace, WizardBaseInput, WizardInput } from '../types/trip';
 import { uid } from '../types/trip';
 import { searchPlaces } from '../services/geocoding';
 import { createBlankTrip, generateDiscoveryTrip } from '../services/discoveryPlanner';
@@ -79,6 +79,9 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
   const [pace, setPace] = useState<TripPace>('mixed');
   const [optimizeTravelTime, setOptimizeTravelTime] = useState(true);
   const [letAiChooseBases, setLetAiChooseBases] = useState(true);
+  const [travelersCount, setTravelersCount] = useState<number>(2);
+  const [totalBudget, setTotalBudget] = useState<string>('');
+  const [foodBudget, setFoodBudget] = useState<FoodBudget>('moderate');
   const [interests, setInterests] = useState<string[]>(['nature', 'hiking', 'food', 'avoidCities']);
   const [notes, setNotes] = useState('');
   const [bases, setBases] = useState<WizardBaseInput[]>([]);
@@ -92,8 +95,8 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
       role: 'assistant',
       content:
         lang === 'fr'
-          ? 'Parle-moi de ton voyage au micro ou à l’écrit ! Où veux-tu partir, combien de jours et qu’aimes-tu faire ? Je te poserai ensuite 1 ou 2 questions pour affiner (bases optimales, rythme tranquille/intense, trajets…).'
-          : 'Tell me about your trip by voice or text! Where do you want to go, for how many days, and what do you enjoy? I will ask 1 or 2 follow-up questions to refine bases, pace, and travel time.',
+          ? 'Parle-moi de ton voyage au micro ou à l’écrit ! Où veux-tu partir, combien de jours et à combien ? Je te poserai ensuite 1 ou 2 questions pour affiner (bases optimales, rythme, budget global & repas).'
+          : 'Tell me about your trip by voice or text! Where do you want to go, for how many days, and how many travelers? I will ask 1 or 2 follow-up questions to refine bases, pace, and overall/food budget.',
     },
   ]);
   const [quickReplies, setQuickReplies] = useState<string[]>(
@@ -244,6 +247,7 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
 
     setInterviewBusy(true);
     try {
+      const parsedBudget = Number(totalBudget);
       const turn = await runTripInterviewTurn(
         nextMessages,
         {
@@ -256,6 +260,9 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
           pace,
           optimizeTravelTime,
           letAiChooseBases,
+          travelersCount,
+          totalBudget: Number.isFinite(parsedBudget) && parsedBudget > 0 ? parsedBudget : undefined,
+          foodBudget,
           interests,
           bases,
           notes,
@@ -282,6 +289,9 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
       if (ex.pace) setPace(ex.pace);
       if (typeof ex.optimizeTravelTime === 'boolean') setOptimizeTravelTime(ex.optimizeTravelTime);
       if (typeof ex.letAiChooseBases === 'boolean') setLetAiChooseBases(ex.letAiChooseBases);
+      if (typeof ex.travelersCount === 'number' && ex.travelersCount > 0) setTravelersCount(ex.travelersCount);
+      if (typeof ex.totalBudget === 'number' && ex.totalBudget > 0) setTotalBudget(String(Math.round(ex.totalBudget)));
+      if (ex.foodBudget) setFoodBudget(ex.foodBudget);
       if (Array.isArray(ex.interests) && ex.interests.length > 0) setInterests(ex.interests);
       if (ex.notes) setNotes(ex.notes);
       if (Array.isArray(ex.bases) && ex.bases.length > 0) {
@@ -364,6 +374,7 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
   const buildWizardInput = (): WizardInput => {
     const validBases = letAiChooseBases ? [] : bases.filter((b) => b.name.trim().length > 0);
     const safeEnd = endDate && endDate >= startDate ? endDate : startDate;
+    const parsedBudget = Number(totalBudget);
     return {
       destination: destination.trim(),
       country: country.trim(),
@@ -374,6 +385,9 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
       pace,
       optimizeTravelTime,
       letAiChooseBases: letAiChooseBases || validBases.length === 0,
+      travelersCount: Math.max(1, travelersCount || 2),
+      totalBudget: Number.isFinite(parsedBudget) && parsedBudget > 0 ? parsedBudget : undefined,
+      foodBudget,
       interests,
       notes: notes.trim(),
       bases: validBases,
@@ -523,6 +537,20 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
                     : bases.map((b) => b.name).join(' · ')}
                 </span>
                 <span className="badge badge-neutral">⚡ {paceLabel(pace)}</span>
+                <span className="badge badge-neutral">
+                  👥 {travelersCount} {lang === 'fr' ? (travelersCount > 1 ? 'pers.' : 'pers.') : 'pax'}
+                </span>
+                <span className="badge badge-neutral">
+                  🍽️{' '}
+                  {foodBudget === 'budget'
+                    ? lang === 'fr' ? '€ Repas éco' : '€ Budget food'
+                    : foodBudget === 'gourmet'
+                      ? lang === 'fr' ? '€€€ Gastro' : '€€€ Gourmet'
+                      : lang === 'fr' ? '€€ Local / modéré' : '€€ Local / moderate'}
+                </span>
+                {Number(totalBudget) > 0 && (
+                  <span className="badge badge-accent">💰 {totalBudget} €</span>
+                )}
                 {optimizeTravelTime && (
                   <span className="badge badge-primary">
                     🚗 {lang === 'fr' ? 'Trajets optimisés' : 'Optimized routes'}
@@ -884,6 +912,62 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
                           onClick={() => setPace(val)}
                         >
                           {t(key)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="form-grid form-grid-2">
+                    <div className="field">
+                      <label className="field-label" htmlFor="wizard-travelers">
+                        {lang === 'fr' ? 'Nombre de voyageurs' : 'Travelers'}
+                      </label>
+                      <input
+                        id="wizard-travelers"
+                        type="number"
+                        min={1}
+                        max={20}
+                        className="input"
+                        value={travelersCount}
+                        onChange={(e) => setTravelersCount(Math.max(1, Number(e.target.value) || 1))}
+                      />
+                    </div>
+                    <div className="field">
+                      <label className="field-label" htmlFor="wizard-budget">
+                        {lang === 'fr' ? 'Budget total (€, pour tous · optionnel)' : 'Total budget (€, everyone · optional)'}
+                      </label>
+                      <input
+                        id="wizard-budget"
+                        type="number"
+                        min={0}
+                        step={50}
+                        className="input"
+                        value={totalBudget}
+                        onChange={(e) => setTotalBudget(e.target.value)}
+                        placeholder={lang === 'fr' ? 'ex. 1500' : 'e.g. 1500'}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="field">
+                    <label className="field-label">
+                      {lang === 'fr' ? 'Budget nourriture (pour tout le monde)' : 'Food budget (for everyone)'}
+                    </label>
+                    <div className="flex-row flex-wrap">
+                      {(
+                        [
+                          ['budget', lang === 'fr' ? '€ Économique (street-food, snacks)' : '€ Budget (street food, casual)'],
+                          ['moderate', lang === 'fr' ? '€€ Modéré / typique local' : '€€ Moderate / authentic local'],
+                          ['gourmet', lang === 'fr' ? '€€€ Gastronomique / belles tables' : '€€€ Gourmet / fine dining'],
+                        ] as const
+                      ).map(([val, label]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          className={`chip ${foodBudget === val ? 'active' : ''}`}
+                          onClick={() => setFoodBudget(val)}
+                        >
+                          {label}
                         </button>
                       ))}
                     </div>

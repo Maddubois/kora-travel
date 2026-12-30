@@ -4,11 +4,23 @@ export interface PhotoResult {
   fullUrl: string;
   caption: string;
   credit: string;
+  score: number;
 }
 
-const SKIP_PATTERN = /(logo|icon|flag|map|coat[_\s]?of[_\s]?arms|diagram|chart|stamp|coin|locator|plan\b|svg|pdf|signature|plaque|poster)/i;
+const SKIP_PATTERN =
+  /(logo|icon|flag|map|coat[_\s]?of[_\s]?arms|diagram|chart|stamp|coin|locator|plan\b|svg|pdf|signature|plaque|poster|screenshot|map_|karte|carte_|wappen|blason|selfie|portrait_of|menu_)/i;
 
-export async function searchWikimediaPhotos(query: string, limit = 8): Promise<PhotoResult[]> {
+const SNAPSHOT_PENALTY =
+  /(^(img|dsc|pxl|vid|mvimg|whatsapp|photo|pic|cam)[_\s-]?\d+|iphone|samsung|android|snapshot|panoramio)/i;
+
+const QUALITY_BOOST =
+  /(featured|quality|valued|panorama|landscape|sunset|sunrise|aerial|view|coast|cliff|valley|waterfall|beach|mountain|cathedral|palace|temple|square|statue|bridge|harbour|harbor|bay)/i;
+
+export async function searchWikimediaPhotos(
+  query: string,
+  limit = 8,
+  excludeUrls?: Set<string>,
+): Promise<PhotoResult[]> {
   const clean = query.trim();
   if (!clean) return [];
 
@@ -18,10 +30,10 @@ export async function searchWikimediaPhotos(query: string, limit = 8): Promise<P
       generator: 'search',
       gsrnamespace: '6',
       gsrsearch: `${clean} filetype:bitmap`,
-      gsrlimit: String(Math.min(20, limit * 2)),
+      gsrlimit: String(Math.min(30, Math.max(16, limit * 3))),
       prop: 'imageinfo',
       iiprop: 'url|size|extmetadata|mime',
-      iiurlwidth: '1000',
+      iiurlwidth: '1200',
       format: 'json',
       origin: '*',
     });
@@ -45,6 +57,7 @@ export async function searchWikimediaPhotos(query: string, limit = 8): Promise<P
                 ImageDescription?: { value?: string };
                 Artist?: { value?: string };
                 LicenseShortName?: { value?: string };
+                Assessments?: { value?: string };
               };
             }>;
           }
@@ -52,58 +65,88 @@ export async function searchWikimediaPhotos(query: string, limit = 8): Promise<P
       };
     };
 
-    const pages = Object.values(data.query?.pages ?? {}).sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
-    const results: PhotoResult[] = [];
+    const pages = Object.values(data.query?.pages ?? {});
+    const candidates: PhotoResult[] = [];
 
     for (const page of pages) {
       if (SKIP_PATTERN.test(page.title)) continue;
       const info = page.imageinfo?.[0];
       if (!info || !info.mime?.startsWith('image/')) continue;
-      if (info.mime === 'image/svg+xml' || info.mime === 'image/tiff') continue;
+      if (info.mime === 'image/svg+xml' || info.mime === 'image/tiff' || info.mime === 'image/gif') continue;
 
       const w = info.width ?? 0;
       const h = info.height ?? 0;
-      if (w < 600 || h < 380) continue;
-      // Prefer landscape or balanced photos over very tall narrow strips
-      if (h > w * 1.15) continue;
+      if (w < 800 || h < 500) continue;
+      const ratio = w / h;
+      // Favor crisp landscape framing (4:3 to 21:9), reject tall vertical portraits
+      if (ratio < 1.05 || ratio > 2.6) continue;
 
       const rawThumb = info.thumburl || info.url;
       if (!rawThumb) continue;
       const thumbUrl = rawThumb.split('?')[0];
+      if (excludeUrls?.has(thumbUrl)) continue;
 
       const rawTitle = page.title.replace(/^File:/i, '').replace(/\.[^.]+$/, '').replace(/_/g, ' ');
       const rawDesc = info.extmetadata?.ImageDescription?.value ?? '';
       const plainDesc = rawDesc.replace(/<[^>]*>/g, '').trim();
       const license = info.extmetadata?.LicenseShortName?.value ?? 'CC / Wikimedia';
+      const assessments = (info.extmetadata?.Assessments?.value ?? '').toLowerCase();
 
-      results.push({
+      // Quality scoring: reward Wikimedia Featured/Quality/Valued images & high-res DSLR framing
+      let score = 50 - Math.min(25, page.index ?? 10);
+      if (assessments.includes('featured')) score += 45;
+      else if (assessments.includes('quality')) score += 30;
+      else if (assessments.includes('valued')) score += 20;
+
+      if (w >= 2000 && h >= 1200) score += 16;
+      else if (w >= 1400 && h >= 900) score += 8;
+
+      if (ratio >= 1.3 && ratio <= 1.9) score += 10;
+      if (QUALITY_BOOST.test(rawTitle)) score += 8;
+      if (SNAPSHOT_PENALTY.test(rawTitle)) score -= 22;
+
+      candidates.push({
         title: rawTitle,
         thumbUrl,
         fullUrl: (info.url || thumbUrl).split('?')[0],
         caption: (plainDesc || rawTitle).slice(0, 140),
         credit: `Wikimedia Commons (${license})`,
+        score,
       });
-
-      if (results.length >= limit) break;
     }
 
-    return results;
+    return candidates
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit);
   } catch {
     return [];
   }
 }
 
-export async function findBestPhoto(query: string, fallbackQuery?: string): Promise<PhotoResult | null> {
-  const primary = await searchWikimediaPhotos(query, 4);
-  if (primary.length > 0) return primary[0];
+export async function findBestPhoto(
+  query: string,
+  fallbackQuery?: string,
+  excludeUrls?: Set<string>,
+): Promise<PhotoResult | null> {
+  const primary = await searchWikimediaPhotos(query, 6, excludeUrls);
+  if (primary.length > 0) {
+    excludeUrls?.add(primary[0].thumbUrl);
+    return primary[0];
+  }
   const words = query.trim().split(/\s+/);
   if (words.length > 2) {
-    const shorter = await searchWikimediaPhotos(words.slice(0, 2).join(' '), 4);
-    if (shorter.length > 0) return shorter[0];
+    const shorter = await searchWikimediaPhotos(words.slice(0, 2).join(' '), 6, excludeUrls);
+    if (shorter.length > 0) {
+      excludeUrls?.add(shorter[0].thumbUrl);
+      return shorter[0];
+    }
   }
   if (fallbackQuery) {
-    const secondary = await searchWikimediaPhotos(fallbackQuery, 4);
-    if (secondary.length > 0) return secondary[0];
+    const secondary = await searchWikimediaPhotos(fallbackQuery, 8, excludeUrls);
+    if (secondary.length > 0) {
+      excludeUrls?.add(secondary[0].thumbUrl);
+      return secondary[0];
+    }
   }
   return null;
 }

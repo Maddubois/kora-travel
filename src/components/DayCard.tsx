@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  ArrowLeftRight,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -8,6 +9,7 @@ import {
   MapPin,
   Phone,
   Plus,
+  Sparkles,
   Trash2,
   Utensils,
   Lightbulb,
@@ -26,6 +28,7 @@ interface DayCardProps {
   editMode: boolean;
   onUpdate: (updated: TripDay) => void;
   onDeleteDay: () => void;
+  onSlotAction?: (slot: ActivitySlot, mode: 'move' | 'replace') => void;
   onLightbox: (src: string, caption: string) => void;
 }
 
@@ -37,6 +40,7 @@ export function DayCard({
   editMode,
   onUpdate,
   onDeleteDay,
+  onSlotAction,
   onLightbox,
 }: DayCardProps) {
   const { t, lang } = useI18n();
@@ -298,6 +302,29 @@ export function DayCard({
                         <Globe size={12} />
                         {t('webBtn')}
                       </a>
+                    )}
+                    {onSlotAction && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm no-print"
+                          onClick={() => onSlotAction(slot, 'move')}
+                          title={lang === 'fr' ? 'Déplacer vers un autre jour' : 'Move to another day'}
+                        >
+                          <ArrowLeftRight size={12} />
+                          {lang === 'fr' ? 'Déplacer' : 'Move'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm no-print"
+                          style={{ color: 'var(--primary)' }}
+                          onClick={() => onSlotAction(slot, 'replace')}
+                          title={lang === 'fr' ? 'Remplacer par une idée IA (ex. mauvais temps)' : 'AI replace (e.g. bad weather)'}
+                        >
+                          <Sparkles size={12} />
+                          {lang === 'fr' ? 'Remplacer (IA)' : 'AI Replace'}
+                        </button>
+                      </>
                     )}
                     {editMode && (
                       <div className="flex-row" style={{ marginLeft: 'auto' }}>

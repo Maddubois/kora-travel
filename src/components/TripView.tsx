@@ -16,8 +16,9 @@ import {
   Share2,
   Sparkles,
   Utensils,
+  Wallet,
 } from 'lucide-react';
-import type { AISettings, Trip, TripDay } from '../types/trip';
+import type { ActivitySlot, AISettings, Trip, TripDay } from '../types/trip';
 import { uid } from '../types/trip';
 import { fetchTripWeather } from '../services/weather';
 import { estimateSegmentMinutes, formatDurationMinutes, mapsCoordsUrl, mapsSearchUrl } from '../services/geocoding';
@@ -31,6 +32,7 @@ import { MissedClassicsView } from './MissedClassicsView';
 import { PracticalView } from './PracticalView';
 import { PhotoPickerModal } from './PhotoPickerModal';
 import { ShareModal } from './ShareModal';
+import { SlotActionModal } from './SlotActionModal';
 import { Lightbox } from './Lightbox';
 
 export type TripTab = 'programme' | 'carte' | 'restos' | 'culture' | 'highlights' | 'missed' | 'pratique';
@@ -67,6 +69,7 @@ export function TripView({
   const [shareOpen, setShareOpen] = useState(false);
   const [heroPickerOpen, setHeroPickerOpen] = useState(false);
   const [lightbox, setLightbox] = useState<{ src: string; caption: string } | null>(null);
+  const [slotAction, setSlotAction] = useState<{ day: TripDay; slot: ActivitySlot; mode: 'move' | 'replace' } | null>(null);
 
   const visibleDays = baseFilter === 'all' ? trip.days : trip.days.filter((d) => d.baseId === baseFilter);
 
@@ -89,6 +92,45 @@ export function TripView({
       days: trip.days.map((d) => (d.id === updated.id ? updated : d)),
       updatedAt: new Date().toISOString(),
     });
+  };
+
+  const handleMoveSlot = (targetDayId: string, newPeriod: string) => {
+    if (!slotAction) return;
+    const { day: sourceDay, slot } = slotAction;
+    const movedSlot: ActivitySlot = { ...slot, period: newPeriod };
+    const nextDays = trip.days.map((d) => {
+      if (sourceDay.id === targetDayId && d.id === sourceDay.id) {
+        return { ...d, slots: d.slots.map((s) => (s.id === slot.id ? movedSlot : s)) };
+      }
+      if (d.id === sourceDay.id) {
+        return { ...d, slots: d.slots.filter((s) => s.id !== slot.id) };
+      }
+      if (d.id === targetDayId) {
+        return { ...d, slots: [...d.slots, movedSlot] };
+      }
+      return d;
+    });
+    onUpdateTrip({ ...trip, days: nextDays, updatedAt: new Date().toISOString() });
+    const targetDay = trip.days.find((d) => d.id === targetDayId);
+    onToast(
+      lang === 'fr'
+        ? `Activité déplacée vers ${targetDay?.shortLabel ?? ''} (${newPeriod})`
+        : `Activity moved to ${targetDay?.shortLabel ?? ''} (${newPeriod})`,
+    );
+    setSlotAction(null);
+  };
+
+  const handleReplaceSlot = (replacement: ActivitySlot) => {
+    if (!slotAction) return;
+    const { day: sourceDay, slot } = slotAction;
+    const nextDays = trip.days.map((d) =>
+      d.id === sourceDay.id
+        ? { ...d, slots: d.slots.map((s) => (s.id === slot.id ? replacement : s)) }
+        : d,
+    );
+    onUpdateTrip({ ...trip, days: nextDays, updatedAt: new Date().toISOString() });
+    onToast(lang === 'fr' ? `Créneau remplacé par « ${replacement.title} »` : `Slot replaced with "${replacement.title}"`);
+    setSlotAction(null);
   };
 
   const handleAddDay = () => {
@@ -209,34 +251,60 @@ export function TripView({
         {/* Multi-base Strip */}
         {trip.bases.length > 0 && (
           <div className="bases-strip">
-            {trip.bases.map((b, i) => (
-              <div key={b.id} className="base-item">
-                <div className="flex-row" style={{ alignItems: 'flex-start', minWidth: 0 }}>
-                  <span className="base-dot" style={{ background: b.color || DEFAULT_BASE_COLORS[i % DEFAULT_BASE_COLORS.length] }} />
-                  <div className="stack-xs" style={{ minWidth: 0 }}>
-                    <div className="text-sm font-bold truncate">{b.name}</div>
-                    <div className="text-xs text-muted">
-                      {b.areaLabel} · {b.checkIn} → {b.checkOut}
-                    </div>
-                    {revealPrivate && (b.bookingRef || b.privateAddress) && (
-                      <div className="text-xs text-primary font-medium">
-                        {b.bookingRef && <div>Ref: {b.bookingRef}</div>}
-                        {b.privateAddress && <div>{b.privateAddress}</div>}
+            {trip.bases.map((b, i) => {
+              const query = encodeURIComponent(`${b.name} ${trip.destination}`.trim());
+              const adults = trip.travelersCount || 2;
+              const bookingUrl = `https://www.booking.com/searchresults.html?ss=${query}&checkin=${encodeURIComponent(b.checkIn)}&checkout=${encodeURIComponent(b.checkOut)}&group_adults=${adults}`;
+              const airbnbUrl = `https://www.airbnb.com/s/${query}/homes?checkin=${encodeURIComponent(b.checkIn)}&checkout=${encodeURIComponent(b.checkOut)}&adults=${adults}`;
+              return (
+                <div key={b.id} className="base-item">
+                  <div className="flex-row" style={{ alignItems: 'flex-start', minWidth: 0 }}>
+                    <span className="base-dot" style={{ background: b.color || DEFAULT_BASE_COLORS[i % DEFAULT_BASE_COLORS.length] }} />
+                    <div className="stack-xs" style={{ minWidth: 0 }}>
+                      <div className="text-sm font-bold truncate">{b.name}</div>
+                      <div className="text-xs text-muted">
+                        {b.areaLabel} · {b.checkIn} → {b.checkOut}
                       </div>
-                    )}
+                      <div className="flex-row flex-wrap no-print" style={{ gap: 6, marginTop: 2 }}>
+                        <a
+                          href={bookingUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="badge badge-info"
+                          style={{ textDecoration: 'none' }}
+                        >
+                          Booking ↗
+                        </a>
+                        <a
+                          href={airbnbUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="badge badge-accent"
+                          style={{ textDecoration: 'none' }}
+                        >
+                          Airbnb ↗
+                        </a>
+                      </div>
+                      {revealPrivate && (b.bookingRef || b.privateAddress) && (
+                        <div className="text-xs text-primary font-medium">
+                          {b.bookingRef && <div>Ref: {b.bookingRef}</div>}
+                          {b.privateAddress && <div>{b.privateAddress}</div>}
+                        </div>
+                      )}
+                    </div>
                   </div>
+                  <a
+                    href={b.mapsQuery ? mapsSearchUrl(b.mapsQuery) : mapsCoordsUrl(b.lat, b.lng, b.name)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn-icon btn-icon-sm"
+                    title="GPS"
+                  >
+                    <MapPin size={15} />
+                  </a>
                 </div>
-                <a
-                  href={b.mapsQuery ? mapsSearchUrl(b.mapsQuery) : mapsCoordsUrl(b.lat, b.lng, b.name)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn-icon btn-icon-sm"
-                  title="GPS"
-                >
-                  <MapPin size={15} />
-                </a>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
@@ -268,6 +336,62 @@ export function TripView({
           </div>
         )}
       </section>
+
+      {/* Budget & Realism Assessment Banner */}
+      {trip.budgetAssessment && (
+        <section
+          className={`callout ${
+            trip.budgetAssessment.status === 'unrealistic' || trip.budgetAssessment.status === 'tight'
+              ? 'callout-warning'
+              : 'callout-primary'
+          }`}
+          style={{ alignItems: 'flex-start' }}
+        >
+          <Wallet size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+          <div className="stack-xs" style={{ flex: 1 }}>
+            <div className="flex-between flex-wrap" style={{ gap: 8 }}>
+              <strong className="text-sm">
+                {trip.budgetAssessment.status === 'unrealistic'
+                  ? lang === 'fr'
+                    ? 'Budget insuffisant pour cette durée'
+                    : 'Budget too low for this duration'
+                  : trip.budgetAssessment.status === 'tight'
+                    ? lang === 'fr'
+                      ? 'Budget serré — faisable avec quelques arbitrages'
+                      : 'Tight budget — feasible with adjustments'
+                    : lang === 'fr'
+                      ? 'Estimation budgétaire réaliste'
+                      : 'Realistic budget estimate'}
+              </strong>
+              <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+                {trip.totalBudget && (
+                  <span className="badge badge-neutral">
+                    {lang === 'fr' ? `Budget visé : ${trip.totalBudget} €` : `Target: €${trip.totalBudget}`}
+                  </span>
+                )}
+                <span className="badge badge-primary">
+                  {lang === 'fr'
+                    ? `Minimum réaliste : ${trip.budgetAssessment.estimatedMinTotal}`
+                    : `Realistic minimum: ${trip.budgetAssessment.estimatedMinTotal}`}
+                </span>
+              </div>
+            </div>
+            {trip.budgetAssessment.breakdown && (
+              <div className="text-xs text-secondary">{trip.budgetAssessment.breakdown}</div>
+            )}
+            {trip.budgetAssessment.advice && (
+              <div className="text-xs font-medium">{trip.budgetAssessment.advice}</div>
+            )}
+            {trip.budgetAssessment.alternatives && trip.budgetAssessment.alternatives.length > 0 && (
+              <ul style={{ margin: '4px 0 0 18px', padding: 0 }} className="stack-xs text-xs text-secondary">
+                {trip.budgetAssessment.alternatives.map((alt, idx) => (
+                  <li key={idx}>{alt}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Interactive Weather Strip */}
       <section className="stack-xs no-print">
@@ -404,6 +528,7 @@ export function TripView({
                     })
                   }
                   onLightbox={(src, caption) => setLightbox({ src, caption })}
+                  onSlotAction={(slot, mode) => setSlotAction({ day, slot, mode })}
                 />
               );
             })}
@@ -530,6 +655,19 @@ export function TripView({
       )}
       {lightbox && (
         <Lightbox src={lightbox.src} caption={lightbox.caption} onClose={() => setLightbox(null)} />
+      )}
+      {slotAction && (
+        <SlotActionModal
+          trip={trip}
+          day={slotAction.day}
+          slot={slotAction.slot}
+          initialMode={slotAction.mode}
+          aiSettings={aiSettings}
+          onMoveSlot={handleMoveSlot}
+          onReplaceSlot={handleReplaceSlot}
+          onClose={() => setSlotAction(null)}
+          onToast={onToast}
+        />
       )}
     </div>
   );
