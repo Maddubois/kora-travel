@@ -15,6 +15,7 @@ import {
   saveTrips,
 } from './services/storage';
 import { decodeTripFromHash } from './services/share';
+import { isAIConfigured } from './services/aiPlanner';
 import { BRAND } from './config/brand';
 import { I18nProvider, useI18n } from './i18n/useI18n';
 import { TopBar } from './components/TopBar';
@@ -167,6 +168,7 @@ function AppShell() {
       <TopBar
         activeTripTitle={activeTrip?.title}
         theme={theme}
+        aiReady={isAIConfigured(aiSettings)}
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         onGoHome={handleGoHome}
         onOpenSettings={() => setSettingsOpen(true)}

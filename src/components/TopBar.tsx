@@ -1,4 +1,4 @@
-import { Moon, Settings, Sun } from 'lucide-react';
+import { Moon, Sparkles, Sun } from 'lucide-react';
 import { BrandMark } from './BrandMark';
 import { BRAND } from '../config/brand';
 import { useI18n } from '../i18n/useI18n';
@@ -6,12 +6,13 @@ import { useI18n } from '../i18n/useI18n';
 interface TopBarProps {
   activeTripTitle?: string;
   theme: 'light' | 'dark';
+  aiReady?: boolean;
   onToggleTheme: () => void;
   onGoHome: () => void;
   onOpenSettings: () => void;
 }
 
-export function TopBar({ activeTripTitle, theme, onToggleTheme, onGoHome, onOpenSettings }: TopBarProps) {
+export function TopBar({ activeTripTitle, theme, aiReady, onToggleTheme, onGoHome, onOpenSettings }: TopBarProps) {
   const { toggleLang, t } = useI18n();
 
   return (
@@ -51,12 +52,14 @@ export function TopBar({ activeTripTitle, theme, onToggleTheme, onGoHome, onOpen
           <button
             type="button"
             id="topbar-settings-btn"
-            className="btn-icon btn-icon-bordered"
+            className={aiReady ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
             onClick={onOpenSettings}
             aria-label={t('settings')}
             title={t('settings')}
+            style={{ height: 36, paddingLeft: 11, paddingRight: 11, borderRadius: 999 }}
           >
-            <Settings size={17} />
+            <Sparkles size={15} />
+            <span className="hide-xs">{aiReady ? t('aiActivePill') : t('activateAiPill')}</span>
           </button>
         </div>
       </div>

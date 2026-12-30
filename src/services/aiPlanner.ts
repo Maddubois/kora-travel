@@ -19,6 +19,26 @@ export function isAIConfigured(settings: AISettings): boolean {
   return false;
 }
 
+async function readApiError(res: Response, fallback: string): Promise<string> {
+  try {
+    const raw = await res.text();
+    if (!raw) return fallback;
+    try {
+      const parsed = JSON.parse(raw) as { error?: { message?: string } | string; message?: string };
+      if (typeof parsed.error === 'string' && parsed.error) return `${fallback}: ${parsed.error}`;
+      if (parsed.error && typeof parsed.error === 'object' && parsed.error.message) {
+        return `${fallback}: ${parsed.error.message}`;
+      }
+      if (parsed.message) return `${fallback}: ${parsed.message}`;
+    } catch {
+      return `${fallback}: ${raw.slice(0, 180)}`;
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 async function callLLMJson(systemPrompt: string, userPrompt: string, settings: AISettings): Promise<string> {
   if (settings.provider === 'proxy') {
     const res = await fetch(settings.proxyUrl.trim(), {
@@ -26,8 +46,9 @@ async function callLLMJson(systemPrompt: string, userPrompt: string, settings: A
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ systemPrompt, prompt: userPrompt }),
     });
-    if (!res.ok) throw new Error(`Proxy HTTP ${res.status}`);
-    const data = (await res.json()) as { text?: string; content?: string };
+    if (!res.ok) throw new Error(await readApiError(res, `Proxy HTTP ${res.status}`));
+    const data = (await res.json()) as { text?: string; content?: string; error?: string };
+    if (data.error) throw new Error(data.error);
     const out = data.text ?? data.content;
     if (!out) throw new Error('Empty proxy response');
     return out;
@@ -45,15 +66,23 @@ async function callLLMJson(systemPrompt: string, userPrompt: string, settings: A
         generationConfig: {
           responseMimeType: 'application/json',
           temperature: 0.7,
+          maxOutputTokens: 16384,
         },
       }),
     });
-    if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
+    if (!res.ok) throw new Error(await readApiError(res, `Gemini HTTP ${res.status}`));
     const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      candidates?: Array<{
+        content?: {
+          parts?: Array<{ text?: string; thought?: boolean }>;
+        };
+      }>;
     };
-    const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!text) throw new Error('Empty Gemini response');
+    const parts = data.candidates?.[0]?.content?.parts ?? [];
+    const text =
+      parts.find((p) => !p.thought && typeof p.text === 'string' && p.text.trim())?.text ??
+      parts.map((p) => p.text ?? '').join('');
+    if (!text.trim()) throw new Error('Empty Gemini response');
     return text;
   }
 
@@ -76,7 +105,7 @@ async function callLLMJson(systemPrompt: string, userPrompt: string, settings: A
       ],
     }),
   });
-  if (!res.ok) throw new Error(`OpenAI HTTP ${res.status}`);
+  if (!res.ok) throw new Error(await readApiError(res, `OpenAI HTTP ${res.status}`));
   const data = (await res.json()) as {
     choices?: Array<{ message?: { content?: string } }>;
   };
@@ -87,7 +116,41 @@ async function callLLMJson(systemPrompt: string, userPrompt: string, settings: A
 
 function parseJsonObject(raw: string): Record<string, unknown> {
   const cleaned = raw.trim().replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
-  return JSON.parse(cleaned) as Record<string, unknown>;
+  try {
+    return JSON.parse(cleaned) as Record<string, unknown>;
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
+    }
+    throw new Error('Invalid JSON returned by AI model');
+  }
+}
+
+export async function testAIConnection(
+  settings: AISettings,
+): Promise<{ ok: boolean; latencyMs: number; message: string }> {
+  const started = performance.now();
+  try {
+    const raw = await callLLMJson(
+      'Return strictly one valid JSON object: {"status":"ok"}',
+      'Ping',
+      settings,
+    );
+    parseJsonObject(raw);
+    return {
+      ok: true,
+      latencyMs: Math.round(performance.now() - started),
+      message: 'ok',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Math.round(performance.now() - started),
+      message: err instanceof Error ? err.message : 'Unknown error',
+    };
+  }
 }
 
 const SYSTEM_PROMPT = `You are Kora, an expert travel planner who designs authentic, non-touristy, multi-base day-by-day itineraries.

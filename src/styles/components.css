@@ -570,8 +570,8 @@
   transition: background-color var(--t-fast);
 }
 @media (max-width: 479px) {
-  .hero-glass-btn .hide-xs {
-    display: none;
+  .hide-xs {
+    display: none !important;
   }
   .hero-glass-btn {
     padding: 7px 10px;

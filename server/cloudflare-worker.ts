@@ -57,16 +57,34 @@ export default {
             body: JSON.stringify({
               system_instruction: { parts: [{ text: body.systemPrompt || '' }] },
               contents: [{ role: 'user', parts: [{ text: body.prompt }] }],
-              generationConfig: { responseMimeType: 'application/json', temperature: 0.7 },
+              generationConfig: {
+                responseMimeType: 'application/json',
+                temperature: 0.7,
+                maxOutputTokens: 16384,
+              },
             }),
           },
         );
         const data = (await res.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          error?: { message?: string };
+          candidates?: Array<{
+            content?: {
+              parts?: Array<{ text?: string; thought?: boolean }>;
+            };
+          }>;
         };
-        const text = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        if (!res.ok) {
+          return new Response(
+            JSON.stringify({ error: data.error?.message || `Gemini HTTP ${res.status}` }),
+            { status: 502, headers: { ...headers, 'Content-Type': 'application/json' } },
+          );
+        }
+        const parts = data.candidates?.[0]?.content?.parts ?? [];
+        const text =
+          parts.find((p) => !p.thought && typeof p.text === 'string' && p.text.trim())?.text ??
+          parts.map((p) => p.text ?? '').join('');
         return new Response(JSON.stringify({ text }), {
-          status: res.ok ? 200 : 502,
+          status: 200,
           headers: { ...headers, 'Content-Type': 'application/json' },
         });
       }
@@ -89,11 +107,18 @@ export default {
           }),
         });
         const data = (await res.json()) as {
+          error?: { message?: string };
           choices?: Array<{ message?: { content?: string } }>;
         };
+        if (!res.ok) {
+          return new Response(
+            JSON.stringify({ error: data.error?.message || `OpenAI HTTP ${res.status}` }),
+            { status: 502, headers: { ...headers, 'Content-Type': 'application/json' } },
+          );
+        }
         const text = data.choices?.[0]?.message?.content || '';
         return new Response(JSON.stringify({ text }), {
-          status: res.ok ? 200 : 502,
+          status: 200,
           headers: { ...headers, 'Content-Type': 'application/json' },
         });
       }
