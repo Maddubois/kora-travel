@@ -122,7 +122,26 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
   const [errorMsg, setErrorMsg] = useState('');
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const shouldKeepListeningRef = useRef(false);
+  const voiceRestartTimerRef = useRef<number | null>(null);
+  const committedVoiceTextRef = useRef('');
+  const sessionVoiceTextRef = useRef('');
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  const stopVoice = () => {
+    shouldKeepListeningRef.current = false;
+    if (voiceRestartTimerRef.current !== null) {
+      window.clearTimeout(voiceRestartTimerRef.current);
+      voiceRestartTimerRef.current = null;
+    }
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // ignore
+    }
+    recognitionRef.current = null;
+    setListening(false);
+  };
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -130,11 +149,7 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
 
   useEffect(() => {
     return () => {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
-      }
+      stopVoice();
     };
   }, []);
 
@@ -161,14 +176,78 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
     }
   };
 
+  const startRecognitionSession = (Ctor: new () => BrowserSpeechRecognition) => {
+    const rec = new Ctor();
+    rec.lang = lang === 'fr' ? 'fr-FR' : 'en-US';
+    rec.continuous = true;
+    rec.interimResults = true;
+    sessionVoiceTextRef.current = '';
+
+    rec.onresult = (ev) => {
+      let finalChunk = '';
+      let interimChunk = '';
+      for (let i = 0; i < ev.results.length; i++) {
+        const chunk = ev.results[i][0].transcript;
+        if (ev.results[i].isFinal) {
+          finalChunk += chunk;
+        } else {
+          interimChunk += chunk;
+        }
+      }
+      const combinedSession = [finalChunk.trim(), interimChunk.trim()].filter(Boolean).join(' ');
+      sessionVoiceTextRef.current = combinedSession;
+      const fullText = [committedVoiceTextRef.current, combinedSession].filter(Boolean).join(' ');
+      setChatInput(fullText);
+    };
+
+    rec.onerror = (ev) => {
+      // Ignore harmless silence/aborted events so short pauses never cut the mic
+      if (ev.error === 'no-speech' || ev.error === 'aborted') {
+        return;
+      }
+      shouldKeepListeningRef.current = false;
+      setListening(false);
+      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+        onToast(
+          lang === 'fr'
+            ? 'Accès au micro refusé — autorise le micro dans les réglages du navigateur.'
+            : 'Microphone access denied — allow mic access in browser settings.',
+        );
+      }
+    };
+
+    rec.onend = () => {
+      // Commit everything spoken during this session so nothing is lost on mobile auto-restart
+      if (sessionVoiceTextRef.current) {
+        committedVoiceTextRef.current = [committedVoiceTextRef.current, sessionVoiceTextRef.current]
+          .filter(Boolean)
+          .join(' ');
+        sessionVoiceTextRef.current = '';
+      }
+
+      if (shouldKeepListeningRef.current) {
+        voiceRestartTimerRef.current = window.setTimeout(() => {
+          voiceRestartTimerRef.current = null;
+          if (!shouldKeepListeningRef.current) return;
+          startRecognitionSession(Ctor);
+        }, 120);
+      } else {
+        setListening(false);
+      }
+    };
+
+    recognitionRef.current = rec;
+    try {
+      rec.start();
+    } catch {
+      shouldKeepListeningRef.current = false;
+      setListening(false);
+    }
+  };
+
   const toggleVoice = () => {
     if (listening) {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
-      }
-      setListening(false);
+      stopVoice();
       return;
     }
 
@@ -182,45 +261,18 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
       return;
     }
 
-    const rec = new Ctor();
-    rec.lang = lang === 'fr' ? 'fr-FR' : 'en-US';
-    rec.continuous = false;
-    rec.interimResults = true;
-    const baseText = chatInput.trim();
-
-    rec.onresult = (ev) => {
-      let transcript = '';
-      for (let i = 0; i < ev.results.length; i++) {
-        transcript += ev.results[i][0].transcript;
-      }
-      setChatInput(baseText ? `${baseText} ${transcript.trim()}` : transcript.trim());
-    };
-    rec.onerror = () => {
-      setListening(false);
-    };
-    rec.onend = () => {
-      setListening(false);
-    };
-
-    recognitionRef.current = rec;
+    committedVoiceTextRef.current = chatInput.trim();
+    sessionVoiceTextRef.current = '';
+    shouldKeepListeningRef.current = true;
     setListening(true);
-    try {
-      rec.start();
-    } catch {
-      setListening(false);
-    }
+    startRecognitionSession(Ctor);
   };
 
   const sendChatMessage = async (textOverride?: string) => {
     const content = (textOverride ?? chatInput).trim();
     if (!content || interviewBusy) return;
-    if (listening) {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
-      }
-      setListening(false);
+    if (listening || shouldKeepListeningRef.current) {
+      stopVoice();
     }
 
     setErrorMsg('');
@@ -592,6 +644,17 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
                 </div>
               )}
 
+              {/* Live voice indicator */}
+              {listening && (
+                <div className="flex-between text-xs font-medium text-primary" style={{ padding: '0 4px' }}>
+                  <span>
+                    {lang === 'fr'
+                      ? '🎙️ Micro actif — tu peux faire des pauses, clique sur le micro ou Envoyer quand tu as fini.'
+                      : '🎙️ Mic active — feel free to pause, tap the mic or Send when done.'}
+                  </span>
+                </div>
+              )}
+
               {/* Voice + Text composer */}
               <form
                 className="flex-row"
@@ -623,10 +686,16 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
                   className="input"
                   style={{ flex: 1 }}
                   value={chatInput}
-                  onChange={(e) => setChatInput(e.target.value)}
+                  onChange={(e) => {
+                    setChatInput(e.target.value);
+                    if (listening) {
+                      committedVoiceTextRef.current = e.target.value.trim();
+                      sessionVoiceTextRef.current = '';
+                    }
+                  }}
                   placeholder={
                     listening
-                      ? lang === 'fr' ? 'Je t’écoute… parle librement' : 'Listening… speak naturally'
+                      ? lang === 'fr' ? 'Je t’écoute… parle librement (pauses autorisées)' : 'Listening… speak freely (pauses allowed)'
                       : lang === 'fr'
                         ? 'Parle au micro ou écris ton envie (destination, durée, rythme)…'
                         : 'Speak or type your trip idea (destination, duration, vibe)…'
