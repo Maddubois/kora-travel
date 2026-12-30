@@ -55,7 +55,7 @@ async function callLLMJson(systemPrompt: string, userPrompt: string, settings: A
   }
 
   if (settings.provider === 'gemini') {
-    const model = settings.model.trim() || 'gemini-2.5-flash';
+    const model = settings.model.trim() || 'gemini-3.5-flash-lite';
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(settings.apiKey.trim())}`;
     const res = await fetch(url, {
       method: 'POST',

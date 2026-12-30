@@ -71,7 +71,7 @@ export function SettingsModal({ settings, onSave, onResetDemos, onClose, onToast
                 setDraft((prev) => ({
                   ...prev,
                   provider: next,
-                  model: next === 'openai' ? 'gpt-4o-mini' : next === 'gemini' ? 'gemini-2.5-flash' : prev.model,
+                  model: next === 'openai' ? 'gpt-4o-mini' : next === 'gemini' ? 'gemini-3.5-flash-lite' : prev.model,
                 }));
               }}
             >
@@ -153,9 +153,9 @@ export function SettingsModal({ settings, onSave, onResetDemos, onClose, onToast
                     }}
                   />
                   <datalist id="gemini-models">
-                    <option value="gemini-2.5-flash" />
+                    <option value="gemini-3.5-flash-lite" />
+                    <option value="gemini-3.5-flash" />
                     <option value="gemini-2.5-pro" />
-                    <option value="gemini-2.0-flash" />
                   </datalist>
                   <datalist id="openai-models">
                     <option value="gpt-4o-mini" />

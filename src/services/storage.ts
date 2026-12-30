@@ -5,7 +5,7 @@ export const DEFAULT_AI_SETTINGS: AISettings = {
   provider: BRAND.defaultAiProxyUrl ? 'proxy' : 'discovery',
   proxyUrl: BRAND.defaultAiProxyUrl,
   apiKey: '',
-  model: 'gemini-2.5-flash',
+  model: 'gemini-3.5-flash-lite',
   baseUrl: 'https://api.openai.com/v1',
 };
 
