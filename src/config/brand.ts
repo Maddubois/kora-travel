@@ -20,3 +20,13 @@ export const BRAND = {
     seeded: 'kora_seeded_v1',
   },
 } as const;
+
+export function resolveManagedAiProxyUrl(): string {
+  if (BRAND.defaultAiProxyUrl) return BRAND.defaultAiProxyUrl;
+  if (typeof window === 'undefined') return '';
+  const host = window.location.hostname.toLowerCase();
+  if (host.endsWith('.vercel.app') || (!host.endsWith('github.io') && host !== 'localhost' && host !== '127.0.0.1')) {
+    return `${window.location.origin}/api/ai`;
+  }
+  return '';
+}

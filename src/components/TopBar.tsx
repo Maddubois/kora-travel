@@ -7,12 +7,21 @@ interface TopBarProps {
   activeTripTitle?: string;
   theme: 'light' | 'dark';
   aiReady?: boolean;
+  hideAiSettings?: boolean;
   onToggleTheme: () => void;
   onGoHome: () => void;
   onOpenSettings: () => void;
 }
 
-export function TopBar({ activeTripTitle, theme, aiReady, onToggleTheme, onGoHome, onOpenSettings }: TopBarProps) {
+export function TopBar({
+  activeTripTitle,
+  theme,
+  aiReady,
+  hideAiSettings,
+  onToggleTheme,
+  onGoHome,
+  onOpenSettings,
+}: TopBarProps) {
   const { toggleLang, t } = useI18n();
 
   return (
@@ -49,18 +58,20 @@ export function TopBar({ activeTripTitle, theme, aiReady, onToggleTheme, onGoHom
           >
             {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
           </button>
-          <button
-            type="button"
-            id="topbar-settings-btn"
-            className={aiReady ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
-            onClick={onOpenSettings}
-            aria-label={t('settings')}
-            title={t('settings')}
-            style={{ height: 36, paddingLeft: 11, paddingRight: 11, borderRadius: 999 }}
-          >
-            <Sparkles size={15} />
-            <span className="hide-xs">{aiReady ? t('aiActivePill') : t('activateAiPill')}</span>
-          </button>
+          {!hideAiSettings && (
+            <button
+              type="button"
+              id="topbar-settings-btn"
+              className={aiReady ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
+              onClick={onOpenSettings}
+              aria-label={t('settings')}
+              title={t('settings')}
+              style={{ height: 36, paddingLeft: 11, paddingRight: 11, borderRadius: 999 }}
+            >
+              <Sparkles size={15} />
+              <span className="hide-xs">{aiReady ? t('aiActivePill') : t('activateAiPill')}</span>
+            </button>
+          )}
         </div>
       </div>
     </header>

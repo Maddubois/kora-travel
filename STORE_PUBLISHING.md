@@ -8,15 +8,23 @@ Cette application est construite avec **React + Vite + PWA + Capacitor 9** : un 
 - Modifiez `capacitor.config.ts` (`appId`, `appName`).
 - Remplacez `public/favicon.svg`, `public/apple-touch-icon.png`, `public/pwa-192x192.png` et `public/pwa-512x512.png`.
 
-## 2. Brancher l'IA côté serveur (obligatoire pour un lancement grand public)
+## 2. Brancher l'IA côté serveur (clé cachée + plafond anti-abus)
 
-Déployez `server/cloudflare-worker.ts` (voir `server/README.md`) puis compilez avec :
+### Option la plus simple : Vercel (0 ligne de commande, gratuit)
+Le dépôt inclut déjà le endpoint sécurisé `api/ai.ts` + `vercel.json` :
+1. Allez sur https://vercel.com/new et importez `Maddubois/kora-travel`.
+2. Dans **Environment Variables**, ajoutez :
+   - `GEMINI_API_KEY` = votre clé Google AI Studio *(jamais exposée dans le navigateur)*
+   - *(optionnel)* `AI_DAILY_LIMIT` = `15` *(plafond anti-abus par IP et par jour, 15 par défaut)*
+   - *(optionnel)* `GEMINI_MODEL` = `gemini-2.5-flash`
+3. Cliquez sur **Deploy** : l'app détecte automatiquement `/api/ai`, active l'IA par défaut pour tous vos utilisateurs et masque les écrans de saisie de clé !
 
+Pour les apps mobiles Capacitor (App Store / Google Play), compilez ensuite en pointant vers votre URL Vercel :
 ```bash
-VITE_AI_API_URL="https://votre-proxy.workers.dev" npm run build
+VITE_AI_API_URL="https://votre-app.vercel.app/api/ai" npm run build
 ```
 
-Les utilisateurs pourront aussi continuer à utiliser le **mode Découverte live gratuit (sans clé API)** qui interroge Open-Meteo, Wikipédia et Wikimedia Commons.
+*(Alternative Cloudflare Workers disponible dans `server/cloudflare-worker.ts`.)*
 
 ## 3. Générer les apps iOS & Android avec Capacitor
 

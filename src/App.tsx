@@ -16,7 +16,7 @@ import {
 } from './services/storage';
 import { decodeTripFromHash } from './services/share';
 import { isAIConfigured } from './services/aiPlanner';
-import { BRAND } from './config/brand';
+import { BRAND, resolveManagedAiProxyUrl } from './config/brand';
 import { I18nProvider, useI18n } from './i18n/useI18n';
 import { TopBar } from './components/TopBar';
 import { TripsHome } from './components/TripsHome';
@@ -33,9 +33,38 @@ function AppShell() {
   const [sharedTrip, setSharedTrip] = useState<Trip | null>(() => decodeTripFromHash(window.location.hash));
   const [theme, setTheme] = useState<'light' | 'dark'>(loadTheme);
   const [aiSettings, setAISettings] = useState<AISettings>(loadAISettings);
+  const [managedProxyUrl, setManagedProxyUrl] = useState<string>('');
   const [wizardOpen, setWizardOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    const candidate = resolveManagedAiProxyUrl();
+    if (!candidate) return;
+    let cancelled = false;
+    fetch(candidate, { method: 'GET' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { ok?: boolean; configured?: boolean } | null) => {
+        if (!cancelled && data?.ok && data?.configured) {
+          setManagedProxyUrl(candidate);
+        }
+      })
+      .catch(() => {
+        // Not running behind managed proxy — keep local settings
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const effectiveAISettings: AISettings = useMemo(
+    () =>
+      managedProxyUrl
+        ? { provider: 'proxy', proxyUrl: managedProxyUrl, apiKey: '', model: '', baseUrl: '' }
+        : aiSettings,
+    [managedProxyUrl, aiSettings],
+  );
+  const managedAiActive = Boolean(managedProxyUrl);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -168,7 +197,8 @@ function AppShell() {
       <TopBar
         activeTripTitle={activeTrip?.title}
         theme={theme}
-        aiReady={isAIConfigured(aiSettings)}
+        aiReady={isAIConfigured(effectiveAISettings)}
+        hideAiSettings={managedAiActive}
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         onGoHome={handleGoHome}
         onOpenSettings={() => setSettingsOpen(true)}
@@ -179,7 +209,7 @@ function AppShell() {
           <TripView
             trip={activeTrip}
             isSharedPreview={Boolean(sharedTrip)}
-            aiSettings={aiSettings}
+            aiSettings={effectiveAISettings}
             onSaveShared={sharedTrip ? handleSaveShared : undefined}
             onBack={handleGoHome}
             onUpdateTrip={handleUpdateTrip}
@@ -206,7 +236,8 @@ function AppShell() {
 
       {wizardOpen && (
         <TripWizard
-          aiSettings={aiSettings}
+          aiSettings={effectiveAISettings}
+          managedAi={managedAiActive}
           onCreated={handleCreatedTrip}
           onOpenSettings={() => setSettingsOpen(true)}
           onClose={() => setWizardOpen(false)}

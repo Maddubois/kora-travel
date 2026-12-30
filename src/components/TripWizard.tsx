@@ -10,6 +10,7 @@ import type { TranslationKey } from '../i18n/translations';
 
 interface TripWizardProps {
   aiSettings: AISettings;
+  managedAi?: boolean;
   onCreated: (trip: Trip) => void;
   onOpenSettings: () => void;
   onClose: () => void;
@@ -38,7 +39,7 @@ function defaultDates(): { start: string; end: string } {
   };
 }
 
-export function TripWizard({ aiSettings, onCreated, onOpenSettings, onClose, onToast }: TripWizardProps) {
+export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, onClose, onToast }: TripWizardProps) {
   const { t, lang } = useI18n();
   const initialDates = defaultDates();
 
@@ -475,11 +476,19 @@ export function TripWizard({ aiSettings, onCreated, onOpenSettings, onClose, onT
                 <Sparkles size={18} style={{ flexShrink: 0, marginTop: 2 }} />
                 <div className="flex-between flex-wrap" style={{ flex: 1, gap: 8 }}>
                   <span className="text-xs font-medium">
-                    {aiReady ? t('genModeAI', { provider: aiSettings.provider }) : t('genModeDiscovery')}
+                    {managedAi
+                      ? lang === 'fr'
+                        ? 'IA Kora activée — génération sur mesure avec météo live, carte GPS et vraies photos.'
+                        : 'Kora AI active — tailor-made itinerary with live weather, GPS map, and real photos.'
+                      : aiReady
+                        ? t('genModeAI', { provider: aiSettings.provider })
+                        : t('genModeDiscovery')}
                   </span>
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenSettings}>
-                    {t('configureAI')}
-                  </button>
+                  {!managedAi && (
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenSettings}>
+                      {t('configureAI')}
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
