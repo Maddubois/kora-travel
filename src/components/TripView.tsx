@@ -24,10 +24,10 @@ import {
   Utensils,
   Wallet,
 } from 'lucide-react';
-import type { ActivitySlot, AISettings, BaseAccommodation, Trip, TripDay } from '../types/trip';
+import type { ActivitySlot, AISettings, BaseAccommodation, MissedClassic, Trip, TripDay } from '../types/trip';
 import { uid } from '../types/trip';
 import { fetchTripWeather } from '../services/weather';
-import { computeDateRangeLabel } from '../services/discoveryPlanner';
+import { computeDateRangeLabel, optimizeDayRoutes } from '../services/discoveryPlanner';
 import { enhanceTripWithAI, isAIConfigured } from '../services/aiPlanner';
 import { analyzeTripCoherence } from '../services/coherence';
 import { photoCanonicalKey, searchWikimediaPhotos } from '../services/media';
@@ -126,6 +126,7 @@ export function TripView({
   const [coherenceOpen, setCoherenceOpen] = useState(false);
   const [reorderDaysOpen, setReorderDaysOpen] = useState(false);
   const [fixingPhotos, setFixingPhotos] = useState(false);
+  const [integratingMissedId, setIntegratingMissedId] = useState<string | null>(null);
 
   const aiReady = isAIConfigured(aiSettings);
   const coherenceIssues = useMemo(() => analyzeTripCoherence(trip, lang), [trip, lang]);
@@ -212,6 +213,100 @@ export function TripView({
       onToast(err instanceof Error ? err.message : 'AI error');
     } finally {
       setAiAdjustBusy(false);
+    }
+  };
+
+  const handleIntegrateMissedWithAI = async (item: MissedClassic) => {
+    if (integratingMissedId) return;
+    if (!aiReady) {
+      onOpenSettings();
+      return;
+    }
+    setIntegratingMissedId(item.id);
+    try {
+      const instruction =
+        lang === 'fr'
+          ? `Intègre le classique « ${item.title} » dans la journée la plus proche géographiquement (en minimisant le temps de trajet${item.swap ? ` — piste : ${item.swap}` : ''}). Ajoute-le comme activité concrète dans slots avec durée et mapsQuery, en remplaçant une étape secondaire si la journée devient trop chargée.`
+          : `Integrate the classic "${item.title}" into the geographically closest day (minimizing travel time${item.swap ? ` — hint: ${item.swap}` : ''}). Add it as a concrete slot with duration and mapsQuery, swapping out a secondary stop if needed.`;
+      const updated = await enhanceTripWithAI(trip, instruction, aiSettings, lang);
+      onUpdateTrip({
+        ...updated,
+        missedClassics: updated.missedClassics.filter((m) => m.id !== item.id),
+        updatedAt: new Date().toISOString(),
+      });
+      setActiveTab('programme');
+      onToast(
+        lang === 'fr'
+          ? `« ${item.title} » intégré au programme !`
+          : `"${item.title}" added to your itinerary!`,
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'AI error');
+    } finally {
+      setIntegratingMissedId(null);
+    }
+  };
+
+  const handleAddMissedToDay = (item: MissedClassic, dayId: string) => {
+    const targetDay = trip.days.find((d) => d.id === dayId);
+    if (!targetDay) return;
+    const newSlot: ActivitySlot = {
+      id: uid('slot'),
+      period: targetDay.slots.length === 0 ? (lang === 'fr' ? 'Matin' : 'Morning') : (lang === 'fr' ? 'Après-midi' : 'Afternoon'),
+      title: item.title,
+      duration: '2h',
+      description: item.swap || item.why || item.title,
+      mapsQuery: `${item.title} ${trip.destination}`.trim(),
+    };
+    const nextDays = trip.days.map((d) =>
+      d.id === dayId ? { ...d, slots: [...d.slots, newSlot] } : d,
+    );
+    onUpdateTrip({
+      ...trip,
+      days: nextDays,
+      missedClassics: trip.missedClassics.filter((m) => m.id !== item.id),
+      updatedAt: new Date().toISOString(),
+    });
+    jumpToDay(dayId);
+    onToast(
+      lang === 'fr'
+        ? `« ${item.title} » ajouté sur ${targetDay.shortLabel} !`
+        : `"${item.title}" added to ${targetDay.shortLabel}!`,
+    );
+  };
+
+  const handleOptimizeRoutes = () => {
+    const ptMap = new Map(trip.mapPoints.map((p) => [p.id, p]));
+    const calcTotalMins = (routes: Record<string, string[]>) => {
+      let mins = 0;
+      for (const ids of Object.values(routes)) {
+        for (let i = 0; i < ids.length - 1; i++) {
+          const a = ptMap.get(ids[i]);
+          const b = ptMap.get(ids[i + 1]);
+          if (a && b) mins += estimateSegmentMinutes(a.lat, a.lng, b.lat, b.lng, trip.transportMode);
+        }
+      }
+      return mins;
+    };
+    const before = calcTotalMins(trip.dayRoutes);
+    const nextRoutes = optimizeDayRoutes(trip.dayRoutes, trip.mapPoints);
+    const after = calcTotalMins(nextRoutes);
+    const saved = Math.max(0, before - after);
+    onUpdateTrip({ ...trip, dayRoutes: nextRoutes, updatedAt: new Date().toISOString() });
+    if (saved > 0) {
+      onToast(
+        lang === 'fr'
+          ? `Trajets optimisés : ~${formatDurationMinutes(saved, lang)} gagnés !`
+          : `Routes optimized: ~${formatDurationMinutes(saved, lang)} saved!`,
+      );
+    } else if (aiReady) {
+      onToast(
+        lang === 'fr'
+          ? 'L’ordre des étapes est déjà optimal ! Tu peux aussi demander un regroupement géographique par IA dans « Ajuster (IA) ».'
+          : 'Stop order is already optimal! You can also ask AI to cluster days further in "Adjust (AI)".',
+      );
+    } else {
+      onToast(lang === 'fr' ? 'L’ordre des étapes est déjà optimal !' : 'Stop order is already optimal!');
     }
   };
 
@@ -1578,6 +1673,17 @@ export function TripView({
             ) : <div />}
 
             <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+              {Object.keys(trip.dayRoutes).length > 0 && !isSharedPreview && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm no-print"
+                  onClick={handleOptimizeRoutes}
+                  title={lang === 'fr' ? 'Réordonne les étapes de chaque jour pour minimiser les km/minutes' : 'Reorders stops within each day to minimize travel time'}
+                >
+                  <Navigation size={14} />
+                  {lang === 'fr' ? 'Optimiser les trajets' : 'Optimize routes'}
+                </button>
+              )}
               {trip.days.length > 1 && !isSharedPreview && (
                 <button
                   type="button"
@@ -1697,11 +1803,16 @@ export function TripView({
       {activeTab === 'missed' && (
         <MissedClassicsView
           items={trip.missedClassics}
+          days={trip.days}
           destination={trip.destination}
           editMode={editMode}
+          readOnly={isSharedPreview}
+          integratingId={integratingMissedId}
           onChange={(missedClassics) =>
             onUpdateTrip({ ...trip, missedClassics, updatedAt: new Date().toISOString() })
           }
+          onIntegrateWithAI={(item) => void handleIntegrateMissedWithAI(item)}
+          onAddToDay={handleAddMissedToDay}
           onLightbox={(src, caption) => setLightbox({ src, caption })}
         />
       )}

@@ -8,6 +8,7 @@ import {
   buildTravelTimeMatrix,
   computeDateRangeLabel,
   enumerateDates,
+  optimizeDayRoutes,
 } from './discoveryPlanner';
 
 const BASE_COLORS = ['#e06236', '#14665c', '#2b6cb0', '#b7791f', '#805ad5'];
@@ -409,9 +410,11 @@ CRITICAL PLANNING RULES:
      * miscTotal: airport transfers, eSIM/data, travel insurance, tourist taxes/visas (~40–80 €/pers for long-haul, ~20–40 €/pers for Europe).
    - Show every line in "breakdown" so the user can verify every euro.
    - STRICT HONESTY RULE: If userBudget is provided and below estimatedMinTotal * 0.90, set status="unrealistic", NEVER say it is OK or "feasible with part of flights", explicitly state the deficit (estimatedMinTotal - userBudget), and propose 2-3 concrete alternatives (shorten duration, raise budget to estimatedMinTotal, or choose a closer destination).
-4. TRAVEL TIME OPTIMIZATION (mandatory when optimizeTravelTime=true):
-   - Cluster stops by geographical sector to avoid useless cross-region back-and-forth, while STILL using the user's comfortable driving/transit radius (typically up to 30–40 min per leg unless they asked for shorter) so major highlights are NOT artificially skipped!
-   - If letAiChooseBases=true, design 1 to 3 strategically placed bases in "recommendedBases" covering the exact trip dates.
+4. MAXIMUM TRAVEL TIME OPTIMIZATION (mandatory when optimizeTravelTime=true):
+   - Cluster stops strictly by micro-sector around each day's base so there is ZERO cross-region zigzagging or redundant back-and-forth!
+   - Order each day's slots in a single geographic corridor or loop (Base → Stop 1 → nearby Stop 2 → lunch right there → nearby Stop 3 → Base) so consecutive activities are as close to each other as possible (typically 5–20 min between consecutive stops, while still using up to 30–40 min from the base when needed for major highlights).
+   - On base-change days (Base A → Base B), schedule stops EN ROUTE between Base A and Base B so travel time does double duty.
+   - If letAiChooseBases=true, design 1 to 3 strategically placed bases in "recommendedBases" covering the exact trip dates to minimize total driving/transit hours across the whole trip.
 5. COUNTRY-SPECIFIC OFFICIAL BOOKING LINKS:
    - Include real official local booking URLs (national parks, trail permits, ferries, trains, museums) in slot.website, quickLinks, and checklist.url.
 6. VARIABLE PACE:
@@ -774,7 +777,7 @@ ${basesSection}`;
     heroImageCaption: heroPhoto?.caption || input.destination,
     bases: resolvedBases,
     days: daysWithWeather,
-    dayRoutes,
+    dayRoutes: optimizeDayRoutes(dayRoutes, mapPoints),
     mapPoints: buildTravelTimeMatrix(mapPoints, resolvedBases, input.transportMode, input.lang),
     restaurants: Array.isArray(data.restaurants)
       ? (data.restaurants as Array<Record<string, unknown>>).map((r) => ({

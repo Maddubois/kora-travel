@@ -254,6 +254,97 @@ export function buildTravelTimeMatrix(
   });
 }
 
+function sqDist(a: MapPoint, b: MapPoint): number {
+  const dLat = a.lat - b.lat;
+  const dLng = (a.lng - b.lng) * Math.cos(((a.lat + b.lat) / 2) * (Math.PI / 180));
+  return dLat * dLat + dLng * dLng;
+}
+
+/**
+ * Reorders intermediate stops within each day's route [base, s1, s2, ..., base]
+ * using nearest-neighbor + 2-opt to strictly minimize total daily travel time.
+ */
+export function optimizeDayRoutes(
+  dayRoutes: Record<string, string[]>,
+  mapPoints: MapPoint[],
+): Record<string, string[]> {
+  const ptMap = new Map(mapPoints.map((p) => [p.id, p]));
+  const optimized: Record<string, string[]> = {};
+
+  for (const [dayId, route] of Object.entries(dayRoutes)) {
+    if (route.length <= 3) {
+      optimized[dayId] = route;
+      continue;
+    }
+    const startId = route[0];
+    const endId = route[route.length - 1];
+    const startPt = ptMap.get(startId);
+    const endPt = ptMap.get(endId);
+    const middleIds = route.slice(1, -1).filter((id) => ptMap.has(id));
+    if (!startPt || !endPt || middleIds.length <= 1) {
+      optimized[dayId] = route;
+      continue;
+    }
+
+    // 1. Greedy nearest-neighbor from startPt
+    const remaining = [...middleIds];
+    const ordered: string[] = [];
+    let cur = startPt;
+    while (remaining.length > 0) {
+      let bestIdx = 0;
+      let bestD = Infinity;
+      for (let i = 0; i < remaining.length; i++) {
+        const cand = ptMap.get(remaining[i])!;
+        const d = sqDist(cur, cand);
+        if (d < bestD) {
+          bestD = d;
+          bestIdx = i;
+        }
+      }
+      const nextId = remaining.splice(bestIdx, 1)[0];
+      ordered.push(nextId);
+      cur = ptMap.get(nextId)!;
+    }
+
+    // 2. 2-opt local refinement on the full loop [startPt, ...ordered, endPt]
+    const pathCost = (seq: string[]) => {
+      let sum = Math.sqrt(sqDist(startPt, ptMap.get(seq[0])!));
+      for (let i = 0; i < seq.length - 1; i++) {
+        sum += Math.sqrt(sqDist(ptMap.get(seq[i])!, ptMap.get(seq[i + 1])!));
+      }
+      sum += Math.sqrt(sqDist(ptMap.get(seq[seq.length - 1])!, endPt));
+      return sum;
+    };
+
+    let improved = true;
+    let guard = 0;
+    while (improved && guard < 20) {
+      improved = false;
+      guard++;
+      let bestCost = pathCost(ordered);
+      for (let i = 0; i < ordered.length - 1; i++) {
+        for (let j = i + 1; j < ordered.length; j++) {
+          const candidate = [
+            ...ordered.slice(0, i),
+            ...ordered.slice(i, j + 1).reverse(),
+            ...ordered.slice(j + 1),
+          ];
+          const c = pathCost(candidate);
+          if (c + 1e-9 < bestCost) {
+            ordered.splice(0, ordered.length, ...candidate);
+            bestCost = c;
+            improved = true;
+          }
+        }
+      }
+    }
+
+    optimized[dayId] = [startId, ...ordered, endId];
+  }
+
+  return optimized;
+}
+
 export function createBlankTrip(input: WizardInput, bases: BaseAccommodation[]): Trip {
   const dates = enumerateDates(input.startDate, input.endDate);
   const now = new Date().toISOString();

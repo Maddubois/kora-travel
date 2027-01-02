@@ -1,22 +1,39 @@
 import { useState } from 'react';
-import { ImagePlus, Plus, Trash2 } from 'lucide-react';
-import type { MissedClassic } from '../types/trip';
+import { CalendarPlus, ImagePlus, Loader2, Plus, Sparkles, Trash2 } from 'lucide-react';
+import type { MissedClassic, TripDay } from '../types/trip';
 import { uid } from '../types/trip';
 import { useI18n } from '../i18n/useI18n';
 import { PhotoPickerModal } from './PhotoPickerModal';
 
 interface MissedClassicsViewProps {
   items: MissedClassic[];
+  days?: TripDay[];
   destination: string;
   editMode: boolean;
+  readOnly?: boolean;
+  integratingId?: string | null;
   onChange: (items: MissedClassic[]) => void;
+  onIntegrateWithAI?: (item: MissedClassic) => void;
+  onAddToDay?: (item: MissedClassic, dayId: string) => void;
   onLightbox: (src: string, caption: string) => void;
 }
 
-export function MissedClassicsView({ items, destination, editMode, onChange, onLightbox }: MissedClassicsViewProps) {
-  const { t } = useI18n();
+export function MissedClassicsView({
+  items,
+  days = [],
+  destination,
+  editMode,
+  readOnly,
+  integratingId,
+  onChange,
+  onIntegrateWithAI,
+  onAddToDay,
+  onLightbox,
+}: MissedClassicsViewProps) {
+  const { t, lang } = useI18n();
   const [adding, setAdding] = useState(false);
   const [pickingFor, setPickingFor] = useState<string | null>(null);
+  const [manualDayPickerFor, setManualDayPickerFor] = useState<string | null>(null);
   const [draft, setDraft] = useState({ title: '', verdict: '', why: '', swap: '', imageUrl: '' });
 
   const handleAdd = (e: React.FormEvent) => {
@@ -64,57 +81,109 @@ export function MissedClassicsView({ items, destination, editMode, onChange, onL
       )}
 
       <div className="cards-grid-2">
-        {items.map((item) => (
-          <article key={item.id} className="media-card">
-            {item.imageUrl && (
-              <div className="media-card-img">
-                <img
-                  src={item.imageUrl}
-                  alt={item.title}
-                  loading="lazy"
-                  onClick={() => onLightbox(item.imageUrl!, item.title)}
-                />
-                {editMode && (
-                  <button
-                    type="button"
-                    className="hero-glass-btn day-photo-edit"
-                    onClick={() => setPickingFor(item.id)}
-                  >
-                    <ImagePlus size={14} />
-                  </button>
-                )}
-              </div>
-            )}
-            <div className="media-card-body">
-              <div className="flex-between flex-wrap">
-                <h3 className="text-base">{item.title}</h3>
-                {item.verdict && <span className="badge badge-warning">{item.verdict}</span>}
-              </div>
-              <p className="text-sm text-secondary">
-                <strong>{t('whySkipped')} </strong>
-                {item.why}
-              </p>
-              {item.swap && (
-                <p className="text-sm text-primary">
-                  <strong>{t('easySwap')} </strong>
-                  {item.swap}
-                </p>
-              )}
-              {editMode && (
-                <div className="flex-row" style={{ justifyContent: 'flex-end' }}>
-                  <button
-                    type="button"
-                    className="btn btn-danger btn-sm"
-                    onClick={() => onChange(items.filter((i) => i.id !== item.id))}
-                  >
-                    <Trash2 size={13} />
-                    {t('delete')}
-                  </button>
+        {items.map((item) => {
+          const isIntegrating = integratingId === item.id;
+          return (
+            <article key={item.id} className="media-card">
+              {item.imageUrl && (
+                <div className="media-card-img">
+                  <img
+                    src={item.imageUrl}
+                    alt={item.title}
+                    loading="lazy"
+                    onClick={() => onLightbox(item.imageUrl!, item.title)}
+                  />
+                  {editMode && (
+                    <button
+                      type="button"
+                      className="hero-glass-btn day-photo-edit"
+                      onClick={() => setPickingFor(item.id)}
+                    >
+                      <ImagePlus size={14} />
+                    </button>
+                  )}
                 </div>
               )}
-            </div>
-          </article>
-        ))}
+              <div className="media-card-body">
+                <div className="flex-between flex-wrap">
+                  <h3 className="text-base">{item.title}</h3>
+                  {item.verdict && <span className="badge badge-warning">{item.verdict}</span>}
+                </div>
+                <p className="text-sm text-secondary">
+                  <strong>{t('whySkipped')} </strong>
+                  {item.why}
+                </p>
+                {item.swap && (
+                  <p className="text-sm text-primary">
+                    <strong>{t('easySwap')} </strong>
+                    {item.swap}
+                  </p>
+                )}
+
+                {!readOnly && days.length > 0 && (onIntegrateWithAI || onAddToDay) && (
+                  <div className="stack-xs no-print" style={{ paddingTop: 4 }}>
+                    <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+                      {onIntegrateWithAI && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={Boolean(integratingId)}
+                          onClick={() => onIntegrateWithAI(item)}
+                        >
+                          {isIntegrating ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
+                          {lang === 'fr' ? 'Intégrer au programme (IA)' : 'Add to itinerary (AI)'}
+                        </button>
+                      )}
+                      {onAddToDay && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={Boolean(integratingId)}
+                          onClick={() =>
+                            setManualDayPickerFor((cur) => (cur === item.id ? null : item.id))
+                          }
+                        >
+                          <CalendarPlus size={13} />
+                          {lang === 'fr' ? 'Ajouter à un jour' : 'Add to a day'}
+                        </button>
+                      )}
+                    </div>
+                    {manualDayPickerFor === item.id && onAddToDay && (
+                      <div className="flex-row flex-wrap" style={{ gap: 5, paddingTop: 2 }}>
+                        {days.map((d) => (
+                          <button
+                            key={d.id}
+                            type="button"
+                            className="chip"
+                            onClick={() => {
+                              onAddToDay(item, d.id);
+                              setManualDayPickerFor(null);
+                            }}
+                          >
+                            + {d.shortLabel} ({d.baseName})
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {editMode && (
+                  <div className="flex-row" style={{ justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      onClick={() => onChange(items.filter((i) => i.id !== item.id))}
+                    >
+                      <Trash2 size={13} />
+                      {t('delete')}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </article>
+          );
+        })}
       </div>
 
       {pickingFor && (

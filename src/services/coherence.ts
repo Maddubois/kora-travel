@@ -66,7 +66,7 @@ export function analyzeTripCoherence(trip: Trip, lang: 'fr' | 'en' = 'fr'): Cohe
           mins += estimateSegmentMinutes(a.lat, a.lng, b.lat, b.lng, trip.transportMode);
         }
       }
-      if (mins >= 150) {
+      if (mins >= 120) {
         const dur = formatDurationMinutes(mins, lang);
         issues.push({
           id: `route-${day.id}`,
