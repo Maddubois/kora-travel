@@ -86,8 +86,8 @@ function AppShell() {
     if (!saved) {
       showToast(
         lang === 'fr'
-          ? 'Stockage navigateur plein — exporte tes voyages en JSON ou supprime un ancien voyage.'
-          : 'Browser storage full — export your trips to JSON or delete an older trip.',
+          ? 'Stockage navigateur plein — supprime un ancien voyage pour libérer de la place.'
+          : 'Browser storage full — delete an older trip to free up space.',
       );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -233,8 +233,6 @@ function AppShell() {
             onDuplicateTemplate={handleDuplicateTemplate}
             onDeleteTrip={handleDeleteTrip}
             onCreateNew={() => setWizardOpen(true)}
-            onImportTrip={handleCreatedTrip}
-            onToast={showToast}
           />
         )}
       </main>

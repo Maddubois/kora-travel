@@ -1,7 +1,5 @@
-import { useRef } from 'react';
-import { Calendar, Copy, Plus, Trash2, Upload } from 'lucide-react';
+import { Calendar, Copy, Plus, Trash2 } from 'lucide-react';
 import type { Trip } from '../types/trip';
-import { importTripJson } from '../services/share';
 import { useI18n } from '../i18n/useI18n';
 
 interface TripsHomeProps {
@@ -11,8 +9,6 @@ interface TripsHomeProps {
   onDuplicateTemplate: (tpl: Trip) => void;
   onDeleteTrip: (id: string) => void;
   onCreateNew: () => void;
-  onImportTrip: (trip: Trip) => void;
-  onToast: (msg: string) => void;
 }
 
 export function TripsHome({
@@ -22,29 +18,12 @@ export function TripsHome({
   onDuplicateTemplate,
   onDeleteTrip,
   onCreateNew,
-  onImportTrip,
-  onToast,
 }: TripsHomeProps) {
   const { t, lang } = useI18n();
-  const fileRef = useRef<HTMLInputElement | null>(null);
 
   const formatDays = (n: number) =>
     lang === 'fr' ? `${n} ${n > 1 ? 'jours' : 'jour'}` : `${n} ${n > 1 ? 'days' : 'day'}`;
   const formatBases = (n: number) => `${n} ${n > 1 ? 'bases' : 'base'}`;
-
-  const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const imported = await importTripJson(file);
-      onImportTrip(imported);
-      onToast(t('tripImported'));
-    } catch {
-      onToast(t('importError'));
-    } finally {
-      e.target.value = '';
-    }
-  };
 
   const renderCard = (trip: Trip, isTemplate: boolean) => {
     const done = trip.checklist.filter((c) => c.done).length;
@@ -137,16 +116,6 @@ export function TripsHome({
               <Plus size={18} />
               {t('createTrip')}
             </button>
-            <button
-              type="button"
-              id="home-import-json-btn"
-              className="btn btn-ghost btn-sm"
-              onClick={() => fileRef.current?.click()}
-            >
-              <Upload size={14} />
-              {t('importJson')}
-            </button>
-            <input ref={fileRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={handleFile} />
           </div>
         </div>
 
