@@ -2,7 +2,7 @@ import type { ActivitySlot, AISettings, BaseAccommodation, BudgetAssessment, Map
 import { uid } from '../types/trip';
 import { searchPlaces } from './geocoding';
 import { fetchTripWeather } from './weather';
-import { findBestPhoto, searchWikimediaPhotos } from './media';
+import { findBestPhoto, photoCanonicalKey, searchWikimediaPhotos } from './media';
 import {
   assignBaseForDate,
   buildTravelTimeMatrix,
@@ -541,7 +541,7 @@ ${basesSection}`;
     return out;
   };
 
-  const usedPhotoUrls = new Set<string>();
+  const usedPhotoKeys = new Set<string>();
   const heroQuery = typeof data.heroImageQuery === 'string' ? data.heroImageQuery : `${input.destination} landscape`;
   const locale = input.lang === 'fr' ? 'fr-FR' : 'en-US';
   const rawDays = Array.isArray(data.days) ? (data.days as Array<Record<string, unknown>>) : [];
@@ -549,34 +549,40 @@ ${basesSection}`;
     ? (data.missedClassics as Array<Record<string, unknown>>).slice(0, 8)
     : [];
 
-  const [heroPhoto, destFallbackA, destFallbackB] = await Promise.all([
-    findBestPhoto(heroQuery, `${input.destination} ${input.country}`.trim(), usedPhotoUrls),
-    searchWikimediaPhotos(`${input.destination} landscape`, 16),
-    searchWikimediaPhotos(`${input.destination} ${input.country}`.trim(), 16),
+  const [heroPhoto, fb1, fb2] = await Promise.all([
+    findBestPhoto(heroQuery, `${input.destination} ${input.country}`.trim(), usedPhotoKeys),
+    searchWikimediaPhotos(`${input.destination} landscape`, 20),
+    searchWikimediaPhotos(`${input.destination} ${input.country} architecture coast`.trim(), 20),
   ]);
-  const fallbackPool = [...destFallbackA, ...destFallbackB];
+  const [fb3, fb4] = await Promise.all([
+    searchWikimediaPhotos(`${input.destination} village harbour view`, 16),
+    input.country ? searchWikimediaPhotos(`${input.country} nature landscape`, 16) : Promise.resolve([]),
+  ]);
+  const fallbackPool = [...fb1, ...fb2, ...fb3, ...fb4];
 
   const dayCandidatePools = await runInWaves(dates, 3, (iso, idx) => {
     const rDay = rawDays[idx] ?? {};
     const base = assignBaseForDate(iso, resolvedBases);
     const q = typeof rDay.imageQuery === 'string' ? rDay.imageQuery : `${base.name} ${input.destination} landscape`;
-    return searchWikimediaPhotos(q, 6);
+    return searchWikimediaPhotos(q, 8);
   });
 
   const missedCandidatePools = await runInWaves(rawMissed, 3, (mc) => {
     const q = typeof mc.imageQuery === 'string' ? mc.imageQuery : `${String(mc.title ?? '')} ${input.destination}`;
-    return searchWikimediaPhotos(q, 5);
+    return searchWikimediaPhotos(q, 6);
   });
 
   const pickUniqueFrom = (
     primary: Awaited<ReturnType<typeof searchWikimediaPhotos>>,
     backup: Awaited<ReturnType<typeof searchWikimediaPhotos>>,
   ) => {
-    const found =
-      primary.find((p) => !usedPhotoUrls.has(p.thumbUrl)) ??
-      backup.find((p) => !usedPhotoUrls.has(p.thumbUrl)) ??
-      null;
-    if (found) usedPhotoUrls.add(found.thumbUrl);
+    const isUnused = (p: Awaited<ReturnType<typeof searchWikimediaPhotos>>[number]) =>
+      !usedPhotoKeys.has(p.thumbUrl) && !usedPhotoKeys.has(photoCanonicalKey(p));
+    const found = primary.find(isUnused) ?? backup.find(isUnused) ?? null;
+    if (found) {
+      usedPhotoKeys.add(found.thumbUrl);
+      usedPhotoKeys.add(photoCanonicalKey(found));
+    }
     return found;
   };
 

@@ -30,6 +30,7 @@ import { fetchTripWeather } from '../services/weather';
 import { computeDateRangeLabel } from '../services/discoveryPlanner';
 import { enhanceTripWithAI, isAIConfigured } from '../services/aiPlanner';
 import { analyzeTripCoherence } from '../services/coherence';
+import { photoCanonicalKey, searchWikimediaPhotos } from '../services/media';
 import { estimateSegmentMinutes, formatDurationMinutes, mapsCoordsUrl, mapsSearchUrl, searchPlaces } from '../services/geocoding';
 import { useI18n } from '../i18n/useI18n';
 import { DayCard } from './DayCard';
@@ -124,9 +125,74 @@ export function TripView({
   const [aiAdjustBusy, setAiAdjustBusy] = useState(false);
   const [coherenceOpen, setCoherenceOpen] = useState(false);
   const [reorderDaysOpen, setReorderDaysOpen] = useState(false);
+  const [fixingPhotos, setFixingPhotos] = useState(false);
 
   const aiReady = isAIConfigured(aiSettings);
   const coherenceIssues = useMemo(() => analyzeTripCoherence(trip, lang), [trip, lang]);
+  const duplicatePhotoCount = useMemo(() => {
+    const seen = new Set<string>();
+    if (trip.heroImageUrl) seen.add(trip.heroImageUrl.split('?')[0]);
+    let dupes = 0;
+    for (const d of trip.days) {
+      const u = (d.imageUrl || '').split('?')[0];
+      if (!u || seen.has(u)) dupes += 1;
+      else seen.add(u);
+    }
+    for (const mc of trip.missedClassics) {
+      const u = (mc.imageUrl || '').split('?')[0];
+      if (u && seen.has(u)) dupes += 1;
+      else if (u) seen.add(u);
+    }
+    return dupes;
+  }, [trip.heroImageUrl, trip.days, trip.missedClassics]);
+
+  const handleFixDuplicatePhotos = async () => {
+    if (fixingPhotos) return;
+    setFixingPhotos(true);
+    try {
+      const used = new Set<string>();
+      if (trip.heroImageUrl) used.add(trip.heroImageUrl.split('?')[0]);
+      const [p1, p2, p3, p4] = await Promise.all([
+        searchWikimediaPhotos(`${trip.destination} landscape`, 20),
+        searchWikimediaPhotos(`${trip.destination} ${trip.country} coast architecture`.trim(), 20),
+        searchWikimediaPhotos(`${trip.destination} village harbour view`, 16),
+        trip.country ? searchWikimediaPhotos(`${trip.country} nature scenery`, 16) : Promise.resolve([]),
+      ]);
+      const pool = [...p1, ...p2, ...p3, ...p4];
+      const takeNext = () => {
+        const hit = pool.find((p) => !used.has(p.thumbUrl) && !used.has(photoCanonicalKey(p)));
+        if (hit) {
+          used.add(hit.thumbUrl);
+          used.add(photoCanonicalKey(hit));
+        }
+        return hit ?? null;
+      };
+
+      const nextDays = trip.days.map((d) => {
+        const u = (d.imageUrl || '').split('?')[0];
+        if (u && !used.has(u)) {
+          used.add(u);
+          return d;
+        }
+        const fresh = takeNext();
+        return fresh ? { ...d, imageUrl: fresh.thumbUrl, imageCaption: fresh.caption || d.title } : { ...d, imageUrl: '' };
+      });
+      const nextMissed = trip.missedClassics.map((mc) => {
+        const u = (mc.imageUrl || '').split('?')[0];
+        if (u && !used.has(u)) {
+          used.add(u);
+          return mc;
+        }
+        if (!u) return mc;
+        const fresh = takeNext();
+        return fresh ? { ...mc, imageUrl: fresh.thumbUrl } : { ...mc, imageUrl: undefined };
+      });
+      onUpdateTrip({ ...trip, days: nextDays, missedClassics: nextMissed, updatedAt: new Date().toISOString() });
+      onToast(lang === 'fr' ? 'Photos uniques mises à jour !' : 'Unique photos updated!');
+    } finally {
+      setFixingPhotos(false);
+    }
+  };
 
   const handleQuickAiAdjust = async (instructionOverride?: string) => {
     const promptText = (instructionOverride ?? aiAdjustPrompt).trim();
@@ -515,7 +581,7 @@ export function TripView({
       baseId: base.id,
       baseName: base.name,
       title: lang === 'fr' ? `Nouvelle journée à ${base.name}` : `New day in ${base.name}`,
-      imageUrl: trip.heroImageUrl,
+      imageUrl: '',
       slots: [],
       meals: [],
       backups: [],
@@ -916,6 +982,26 @@ export function TripView({
           </div>
         )}
       </section>
+
+      {/* 1-Click Duplicate/Missing Photo Auto-Repair Banner (for existing trips) */}
+      {duplicatePhotoCount > 0 && !isSharedPreview && (
+        <section className="callout callout-info flex-between flex-wrap no-print" style={{ gap: 10 }}>
+          <span className="text-xs font-medium">
+            {lang === 'fr'
+              ? `${duplicatePhotoCount} ${duplicatePhotoCount > 1 ? 'photos en double ou manquantes détectées' : 'photo en double ou manquante détectée'} sur ce voyage.`
+              : `${duplicatePhotoCount} duplicate or missing ${duplicatePhotoCount > 1 ? 'photos' : 'photo'} detected on this trip.`}
+          </span>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={fixingPhotos}
+            onClick={() => void handleFixDuplicatePhotos()}
+          >
+            {fixingPhotos ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />}
+            {lang === 'fr' ? 'Remplacer par des photos uniques' : 'Replace with unique photos'}
+          </button>
+        </section>
+      )}
 
       {/* Proactive Coherence Check Banner */}
       {coherenceIssues.length > 0 && !isSharedPreview && (
@@ -1344,7 +1430,6 @@ export function TripView({
                   baseColor={baseColor(day.baseId)}
                   dailyTravelLabel={dailyTravelLabel}
                   destination={trip.destination}
-                  fallbackImageUrl={trip.heroImageUrl}
                   editMode={editMode}
                   onUpdate={handleUpdateDay}
                   onDeleteDay={() =>

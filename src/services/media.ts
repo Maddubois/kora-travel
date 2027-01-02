@@ -16,21 +16,27 @@ const SNAPSHOT_PENALTY =
 const QUALITY_BOOST =
   /(featured|quality|valued|panorama|landscape|sunset|sunrise|aerial|view|coast|cliff|valley|waterfall|beach|mountain|cathedral|palace|temple|square|statue|bridge|harbour|harbor|bay)/i;
 
+export function photoCanonicalKey(photo: Pick<PhotoResult, 'title' | 'thumbUrl'>): string {
+  const normTitle = photo.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  if (normTitle.length >= 6) return normTitle;
+  return photo.thumbUrl.split('?')[0].toLowerCase();
+}
+
 export async function searchWikimediaPhotos(
   query: string,
   limit = 8,
-  excludeUrls?: Set<string>,
+  excludeKeys?: Set<string>,
 ): Promise<PhotoResult[]> {
   const clean = query.trim();
   if (!clean) return [];
 
-  try {
+  const runQuery = async (searchExpr: string, fetchLimit: number): Promise<PhotoResult[]> => {
     const params = new URLSearchParams({
       action: 'query',
       generator: 'search',
       gsrnamespace: '6',
-      gsrsearch: `${clean} filetype:bitmap`,
-      gsrlimit: String(Math.min(30, Math.max(16, limit * 3))),
+      gsrsearch: searchExpr,
+      gsrlimit: String(Math.min(50, Math.max(20, fetchLimit * 3))),
       prop: 'imageinfo',
       iiprop: 'url|size|extmetadata|mime',
       iiurlwidth: '800',
@@ -69,6 +75,7 @@ export async function searchWikimediaPhotos(
 
     const pages = Object.values(data.query?.pages ?? {});
     const candidates: PhotoResult[] = [];
+    const seenLocal = new Set<string>();
 
     for (const page of pages) {
       if (SKIP_PATTERN.test(page.title)) continue;
@@ -86,21 +93,22 @@ export async function searchWikimediaPhotos(
       const h = info.height ?? 0;
       if (w < 640 || h < 400) continue;
       const ratio = w / h;
-      // Favor crisp landscape framing (4:3 to 21:9), reject tall vertical portraits
       if (ratio < 1.0 || ratio > 2.8) continue;
 
       const rawThumb = info.thumburl || info.url;
       if (!rawThumb || !/^https?:\/\//i.test(rawThumb)) continue;
       const thumbUrl = rawThumb.split('?')[0];
-      if (excludeUrls?.has(thumbUrl)) continue;
 
       const rawTitle = page.title.replace(/^File:/i, '').replace(/\.[^.]+$/, '').replace(/_/g, ' ');
+      const key = photoCanonicalKey({ title: rawTitle, thumbUrl });
+      if (seenLocal.has(key) || excludeKeys?.has(key) || excludeKeys?.has(thumbUrl)) continue;
+      seenLocal.add(key);
+
       const rawDesc = info.extmetadata?.ImageDescription?.value ?? '';
       const plainDesc = rawDesc.replace(/<[^>]*>/g, '').trim();
       const license = info.extmetadata?.LicenseShortName?.value ?? 'CC / Wikimedia';
       const assessments = (info.extmetadata?.Assessments?.value ?? '').toLowerCase();
 
-      // Quality scoring: reward Wikimedia Featured/Quality/Valued images & high-res DSLR framing
       let score = 50 - Math.min(25, page.index ?? 10);
       if (assessments.includes('featured')) score += 45;
       else if (assessments.includes('quality')) score += 30;
@@ -123,9 +131,16 @@ export async function searchWikimediaPhotos(
       });
     }
 
-    return candidates
-      .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
+    return candidates.sort((a, b) => b.score - a.score).slice(0, fetchLimit);
+  };
+
+  try {
+    const primary = await runQuery(`${clean} filetype:bitmap`, limit);
+    if (primary.length > 0) return primary;
+    // Retry without filetype:bitmap or with fewer words if overly specific
+    const words = clean.split(/\s+/);
+    const broader = words.length > 3 ? words.slice(0, 3).join(' ') : clean;
+    return await runQuery(broader, limit);
   } catch {
     return [];
   }
@@ -134,27 +149,23 @@ export async function searchWikimediaPhotos(
 export async function findBestPhoto(
   query: string,
   fallbackQuery?: string,
-  excludeUrls?: Set<string>,
+  excludeKeys?: Set<string>,
 ): Promise<PhotoResult | null> {
-  const primary = await searchWikimediaPhotos(query, 6, excludeUrls);
-  if (primary.length > 0) {
-    excludeUrls?.add(primary[0].thumbUrl);
-    return primary[0];
-  }
+  const register = (p: PhotoResult) => {
+    excludeKeys?.add(p.thumbUrl);
+    excludeKeys?.add(photoCanonicalKey(p));
+    return p;
+  };
+  const primary = await searchWikimediaPhotos(query, 6, excludeKeys);
+  if (primary.length > 0) return register(primary[0]);
   const words = query.trim().split(/\s+/);
   if (words.length > 2) {
-    const shorter = await searchWikimediaPhotos(words.slice(0, 2).join(' '), 6, excludeUrls);
-    if (shorter.length > 0) {
-      excludeUrls?.add(shorter[0].thumbUrl);
-      return shorter[0];
-    }
+    const shorter = await searchWikimediaPhotos(words.slice(0, 2).join(' '), 6, excludeKeys);
+    if (shorter.length > 0) return register(shorter[0]);
   }
   if (fallbackQuery) {
-    const secondary = await searchWikimediaPhotos(fallbackQuery, 8, excludeUrls);
-    if (secondary.length > 0) {
-      excludeUrls?.add(secondary[0].thumbUrl);
-      return secondary[0];
-    }
+    const secondary = await searchWikimediaPhotos(fallbackQuery, 10, excludeKeys);
+    if (secondary.length > 0) return register(secondary[0]);
   }
   return null;
 }

@@ -28,7 +28,6 @@ interface DayCardProps {
   baseColor?: string;
   dailyTravelLabel?: string;
   destination: string;
-  fallbackImageUrl?: string;
   editMode: boolean;
   onUpdate: (updated: TripDay) => void;
   onDeleteDay: () => void;
@@ -42,7 +41,6 @@ export function DayCard({
   baseColor = '#14665c',
   dailyTravelLabel,
   destination,
-  fallbackImageUrl,
   editMode,
   onUpdate,
   onDeleteDay,
@@ -197,12 +195,7 @@ export function DayCard({
     }
   };
 
-  const activeImgSrc =
-    imgStage === 0
-      ? day.imageUrl || fallbackImageUrl || ''
-      : imgStage === 1 && fallbackImageUrl && fallbackImageUrl !== day.imageUrl
-        ? fallbackImageUrl
-        : '';
+  const activeImgSrc = imgStage === 0 ? day.imageUrl || '' : '';
 
   return (
     <article id={`day-${day.id}`} data-day-card-id={day.id} className="day-card">
@@ -215,7 +208,7 @@ export function DayCard({
               alt={day.imageCaption || day.title}
               loading="lazy"
               referrerPolicy="no-referrer"
-              onError={() => setImgStage((s) => (s === 0 ? 1 : 2))}
+              onError={() => setImgStage(2)}
               onClick={() => onLightbox(activeImgSrc, day.imageCaption || day.title)}
             />
           ) : (
