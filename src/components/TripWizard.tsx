@@ -762,11 +762,31 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
                         </button>
                       ))}
                     </div>
-                    <div className="text-xs text-muted">
-                      {lang === 'fr'
-                        ? 'Ou dicte / écris n’importe quel autre pays ci-dessous (tu peux aussi tout dire d’un coup !).'
-                        : 'Or speak / type any other destination below (you can also say everything at once!).'}
-                    </div>
+                    <form
+                      className="flex-row"
+                      style={{ gap: 6 }}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!destination.trim()) return;
+                        if (!title.trim()) {
+                          setTitle(lang === 'fr' ? `Escapade · ${destination.trim()}` : `${destination.trim()} Trip`);
+                        }
+                        setReadyToGenerate(true);
+                        markStepDone('destination');
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className="input"
+                        style={{ flex: 1, padding: '6px 10px' }}
+                        placeholder={lang === 'fr' ? 'Ou tape une autre destination (ex : Malte, Japon, Islande)…' : 'Or type any other destination (e.g. Malta, Japan, Iceland)…'}
+                        value={destination}
+                        onChange={(e) => setDestination(e.target.value)}
+                      />
+                      <button type="submit" className="btn btn-primary btn-sm" disabled={!destination.trim()}>
+                        OK →
+                      </button>
+                    </form>
                   </div>
                 )}
 
@@ -889,10 +909,7 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
                       <button
                         type="button"
                         className={`chip ${letAiChooseBases ? 'active' : ''}`}
-                        onClick={() => {
-                          setLetAiChooseBases(true);
-                          markStepDone('bases');
-                        }}
+                        onClick={() => setLetAiChooseBases(true)}
                       >
                         ✨ {lang === 'fr' ? 'Laisser l’IA choisir les meilleures bases (Recommandé)' : 'Let AI pick optimal bases (Recommended)'}
                       </button>
@@ -911,24 +928,29 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
                         🏡 {lang === 'fr' ? 'J’ai déjà mes logements' : 'I already booked stays'}
                       </button>
                     </div>
-                    <div className="flex-row flex-wrap" style={{ gap: 6 }}>
-                      {(
-                        [
-                          ['car', 'transportCar'],
-                          ['transit', 'transportTransit'],
-                          ['mixed', 'transportMixed'],
-                          ['walking', 'transportWalking'],
-                        ] as const
-                      ).map(([m, key]) => (
-                        <button
-                          key={m}
-                          type="button"
-                          className={`chip ${transportMode === m ? 'active' : ''}`}
-                          onClick={() => setTransportMode(m)}
-                        >
-                          {t(key)}
-                        </button>
-                      ))}
+                    <div className="stack-xs">
+                      <span className="text-xs text-muted">
+                        {lang === 'fr' ? 'Transport sur place :' : 'Local transport:'}
+                      </span>
+                      <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+                        {(
+                          [
+                            ['car', 'transportCar'],
+                            ['transit', 'transportTransit'],
+                            ['mixed', 'transportMixed'],
+                            ['walking', 'transportWalking'],
+                          ] as const
+                        ).map(([m, key]) => (
+                          <button
+                            key={m}
+                            type="button"
+                            className={`chip ${transportMode === m ? 'active' : ''}`}
+                            onClick={() => setTransportMode(m)}
+                          >
+                            {t(key)}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                     <div className="flex-between flex-wrap" style={{ gap: 8 }}>
                       <button type="button" className="btn btn-ghost btn-sm" onClick={() => markStepDone('bases')}>
@@ -976,23 +998,28 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
                         />
                       </div>
                     </div>
-                    <div className="flex-row flex-wrap" style={{ gap: 6 }}>
-                      {(
-                        [
-                          ['budget', lang === 'fr' ? '€ Économique' : '€ Budget'],
-                          ['moderate', lang === 'fr' ? '€€ Modéré / local (Recommandé)' : '€€ Local / moderate (Recommended)'],
-                          ['gourmet', lang === 'fr' ? '€€€ Gastronomique' : '€€€ Gourmet'],
-                        ] as const
-                      ).map(([val, label]) => (
-                        <button
-                          key={val}
-                          type="button"
-                          className={`chip ${foodBudget === val ? 'active' : ''}`}
-                          onClick={() => setFoodBudget(val)}
-                        >
-                          {label}
-                        </button>
-                      ))}
+                    <div className="stack-xs">
+                      <span className="text-xs text-muted">
+                        {lang === 'fr' ? 'Style de repas / restaurants :' : 'Dining style:'}
+                      </span>
+                      <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+                        {(
+                          [
+                            ['budget', lang === 'fr' ? '€ Économique' : '€ Budget'],
+                            ['moderate', lang === 'fr' ? '€€ Modéré / local (Recommandé)' : '€€ Local / moderate (Recommended)'],
+                            ['gourmet', lang === 'fr' ? '€€€ Gastronomique' : '€€€ Gourmet'],
+                          ] as const
+                        ).map(([val, label]) => (
+                          <button
+                            key={val}
+                            type="button"
+                            className={`chip ${foodBudget === val ? 'active' : ''}`}
+                            onClick={() => setFoodBudget(val)}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                     <div className="stack-xs">
                       <span className="text-xs text-muted">

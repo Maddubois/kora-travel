@@ -2,6 +2,43 @@ import { Capacitor } from '@capacitor/core';
 import { Share } from '@capacitor/share';
 import LZString from 'lz-string';
 import type { Trip } from '../types/trip';
+import { safeHttpUrl, safeImageUrl } from '../utils/urlSafety';
+
+const MAX_SHARE_PAYLOAD_CHARS = 65_536;
+const MAX_DECOMPRESSED_CHARS = 262_144;
+
+export function sanitizeUntrustedTripUrls(trip: Trip): Trip {
+  return {
+    ...trip,
+    heroImageUrl: safeImageUrl(trip.heroImageUrl) || '',
+    days: Array.isArray(trip.days)
+      ? trip.days.map((d) => ({
+          ...d,
+          imageUrl: safeImageUrl(d.imageUrl) || '',
+          slots: Array.isArray(d.slots)
+            ? d.slots.map((s) => ({ ...s, website: safeHttpUrl(s.website) }))
+            : [],
+        }))
+      : [],
+    culturalEvents: Array.isArray(trip.culturalEvents)
+      ? trip.culturalEvents.map((c) => ({ ...c, imageUrl: safeImageUrl(c.imageUrl) }))
+      : [],
+    highlights: Array.isArray(trip.highlights)
+      ? trip.highlights.map((h) => ({ ...h, imageUrl: safeImageUrl(h.imageUrl) || '' }))
+      : [],
+    missedClassics: Array.isArray(trip.missedClassics)
+      ? trip.missedClassics.map((m) => ({ ...m, imageUrl: safeImageUrl(m.imageUrl) }))
+      : [],
+    checklist: Array.isArray(trip.checklist)
+      ? trip.checklist.map((ck) => ({ ...ck, url: safeHttpUrl(ck.url) }))
+      : [],
+    quickLinks: Array.isArray(trip.quickLinks)
+      ? trip.quickLinks
+          .map((ql) => ({ ...ql, url: safeHttpUrl(ql.url) || '' }))
+          .filter((ql) => Boolean(ql.url))
+      : [],
+  };
+}
 
 export function sanitizeTripForShare(trip: Trip, includePrivateInfo: boolean): Trip {
   const clone: Trip = JSON.parse(JSON.stringify(trip)) as Trip;
@@ -19,12 +56,25 @@ export function sanitizeTripForShare(trip: Trip, includePrivateInfo: boolean): T
 
   if (!includePrivateInfo) {
     delete clone.expenses;
-    clone.bases = clone.bases.map((b) => ({
-      ...b,
-      privateAddress: undefined,
-      bookingRef: undefined,
-      notes: undefined,
-    }));
+    const baseSafeQuery = new Map<string, string>();
+    clone.bases = clone.bases.map((b) => {
+      const safeQuery = `${b.name} ${clone.destination}`.trim();
+      baseSafeQuery.set(b.id, safeQuery);
+      return {
+        ...b,
+        privateAddress: undefined,
+        bookingRef: undefined,
+        notes: undefined,
+        mapsQuery: safeQuery,
+      };
+    });
+    if (Array.isArray(clone.mapPoints)) {
+      clone.mapPoints = clone.mapPoints.map((pt) =>
+        pt.type === 'base'
+          ? { ...pt, mapsQuery: baseSafeQuery.get(pt.id) || `${pt.name} ${clone.destination}`.trim() }
+          : pt,
+      );
+    }
   }
 
   return clone;
@@ -42,13 +92,14 @@ export function decodeTripFromHash(hash: string): Trip | null {
   try {
     const idx = hash.indexOf('share=');
     const payload = hash.slice(idx + 6).split('&')[0];
+    if (!payload || payload.length > MAX_SHARE_PAYLOAD_CHARS) return null;
     const json = LZString.decompressFromEncodedURIComponent(payload);
-    if (!json) return null;
+    if (!json || json.length > MAX_DECOMPRESSED_CHARS) return null;
     const parsed = JSON.parse(json) as Partial<Trip>;
     if (!parsed || typeof parsed.title !== 'string' || !Array.isArray(parsed.days)) {
       return null;
     }
-    return parsed as Trip;
+    return sanitizeUntrustedTripUrls(parsed as Trip);
   } catch {
     return null;
   }
@@ -104,17 +155,20 @@ export function exportTripJson(trip: Trip): void {
 }
 
 export async function importTripJson(file: File): Promise<Trip> {
+  if (file.size > 2 * 1024 * 1024) {
+    throw new Error('Trip file too large');
+  }
   const text = await file.text();
   const parsed = JSON.parse(text) as Partial<Trip>;
   if (!parsed || typeof parsed.title !== 'string' || !Array.isArray(parsed.days) || !Array.isArray(parsed.bases)) {
     throw new Error('Invalid trip JSON format');
   }
   const now = new Date().toISOString();
-  return {
+  return sanitizeUntrustedTripUrls({
     ...(parsed as Trip),
     id: `trip-${Date.now().toString(36)}`,
     isTemplate: false,
     updatedAt: now,
     createdAt: parsed.createdAt || now,
-  };
+  });
 }

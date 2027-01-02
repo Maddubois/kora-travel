@@ -178,7 +178,9 @@ export function MapView({ trip, editMode, onUpdatePoints }: MapViewProps) {
         fillOpacity: 0.95,
       });
 
-      marker.bindTooltip(pt.name, { direction: 'top', offset: [0, -8] });
+      const tipEl = document.createElement('span');
+      tipEl.textContent = pt.name;
+      marker.bindTooltip(tipEl, { direction: 'top', offset: [0, -8] });
       marker.on('click', () => {
         setSelectedPoint(pt);
       });

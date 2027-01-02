@@ -155,8 +155,12 @@ p {
 }
 .stack-xs { display: flex; flex-direction: column; gap: 6px; }
 .stack-sm { display: flex; flex-direction: column; gap: 10px; }
-.stack-md { display: flex; flex-direction: column; gap: 16px; }
-.stack-lg { display: flex; flex-direction: column; gap: 24px; }
+.stack-md { display: flex; flex-direction: column; gap: 14px; }
+.stack-lg { display: flex; flex-direction: column; gap: 16px; }
+@media (min-width: 768px) {
+  .stack-md { gap: 16px; }
+  .stack-lg { gap: 24px; }
+}
 .stack-xl { display: flex; flex-direction: column; gap: 36px; }
 
 .text-muted { color: var(--ink-muted); }

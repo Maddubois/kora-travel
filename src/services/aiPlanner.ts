@@ -11,18 +11,14 @@ import {
   optimizeDayRoutes,
 } from './discoveryPlanner';
 
+import { safeHttpUrl } from '../utils/urlSafety';
+
 const BASE_COLORS = ['#e06236', '#14665c', '#2b6cb0', '#b7791f', '#805ad5'];
 
 export function isValidIsoDate(s: unknown): s is string {
   if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
   const d = new Date(`${s}T12:00:00Z`);
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
-}
-
-function safeHttpUrl(u: unknown): string | undefined {
-  if (typeof u !== 'string') return undefined;
-  const trimmed = u.trim();
-  return /^https?:\/\//i.test(trimmed) ? trimmed : undefined;
 }
 
 function combineSignal(external?: AbortSignal, timeoutMs = 65_000): AbortSignal {
@@ -148,14 +144,20 @@ async function callLLMJson(
 }
 
 function parseJsonObject(raw: string): Record<string, unknown> {
-  const cleaned = raw.trim().replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
+  const cleaned = raw.trim().replace(/^```[a-z]*\s*/i, '').replace(/```\s*$/, '').trim();
+  const ensureObject = (val: unknown): Record<string, unknown> => {
+    if (val !== null && typeof val === 'object' && !Array.isArray(val)) {
+      return val as Record<string, unknown>;
+    }
+    throw new Error('AI response is not a JSON object');
+  };
   try {
-    return JSON.parse(cleaned) as Record<string, unknown>;
+    return ensureObject(JSON.parse(cleaned));
   } catch {
     const start = cleaned.indexOf('{');
     const end = cleaned.lastIndexOf('}');
     if (start >= 0 && end > start) {
-      return JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
+      return ensureObject(JSON.parse(cleaned.slice(start, end + 1)));
     }
     throw new Error('Invalid JSON returned by AI model');
   }
@@ -759,6 +761,8 @@ ${basesSection}`;
         })
       : undefined;
 
+  const resolvedHero = heroPhoto ?? pickUniqueFrom([], fallbackPool);
+
   return {
     id: uid('trip'),
     title: String(data.title || input.title || input.destination),
@@ -766,9 +770,9 @@ ${basesSection}`;
     country: input.country,
     departureCity,
     subtitle: String(data.subtitle || input.notes || input.destination),
-    dateRangeLabel: computeDateRangeLabel(input.startDate, input.endDate, input.lang),
-    startDate: input.startDate,
-    endDate: input.endDate,
+    dateRangeLabel: computeDateRangeLabel(safeStart, safeEnd, input.lang),
+    startDate: safeStart,
+    endDate: safeEnd,
     transportMode: input.transportMode,
     pace: input.pace,
     optimizeTravelTime: optimizeTravel,
@@ -776,8 +780,8 @@ ${basesSection}`;
     totalBudget: input.totalBudget,
     foodBudget: input.foodBudget,
     budgetAssessment,
-    heroImageUrl: heroPhoto?.thumbUrl || daysWithWeather[0]?.imageUrl || '',
-    heroImageCaption: heroPhoto?.caption || input.destination,
+    heroImageUrl: resolvedHero?.thumbUrl || '',
+    heroImageCaption: resolvedHero?.caption || input.destination,
     bases: resolvedBases,
     days: daysWithWeather,
     dayRoutes: optimizeDayRoutes(dayRoutes, mapPoints),
@@ -827,16 +831,18 @@ ${basesSection}`;
               ? ck.category
               : 'other',
           done: false,
-          url: ck.url ? String(ck.url) : undefined,
+          url: safeHttpUrl(ck.url),
         }))
       : [],
     quickLinks: Array.isArray(data.quickLinks)
-      ? (data.quickLinks as Array<Record<string, unknown>>).map((q, idx) => ({
-          id: uid('ql'),
-          label: String(q.label ?? ''),
-          url: String(q.url ?? '#'),
-          style: idx === 0 ? 'primary' : 'default',
-        }))
+      ? (data.quickLinks as Array<Record<string, unknown>>)
+          .map((q, idx) => ({
+            id: uid('ql'),
+            label: String(q.label ?? ''),
+            url: safeHttpUrl(q.url) || '',
+            style: (idx === 0 ? 'primary' : 'default') as 'primary' | 'default',
+          }))
+          .filter((q) => Boolean(q.label && q.url))
       : [],
     practicalTips: Array.isArray(data.practicalTips)
       ? (data.practicalTips as Array<Record<string, unknown>>).map((tp) => ({
@@ -1090,9 +1096,13 @@ export async function enhanceTripWithAI(
     next.days = trip.days.map((d) => {
       const p = patchMap.get(d.id);
       if (!p) return d;
+      const pPace = String(p.dayPace ?? '');
+      const dayPace: TripDay['dayPace'] =
+        pPace === 'relaxed' || pPace === 'balanced' || pPace === 'intense' ? pPace : d.dayPace;
       return {
         ...d,
         title: p.title ? String(p.title) : d.title,
+        dayPace,
         slots: Array.isArray(p.slots)
           ? (p.slots as Array<Record<string, unknown>>).map((s) => ({
               id: s.id ? String(s.id) : uid('slot'),
@@ -1112,6 +1122,7 @@ export async function enhanceTripWithAI(
               name: String(m.name ?? ''),
               description: String(m.description ?? ''),
               price: m.price ? String(m.price) : undefined,
+              rating: m.rating ? String(m.rating) : undefined,
               mapsQuery: m.mapsQuery ? String(m.mapsQuery) : undefined,
             }))
           : d.meals,

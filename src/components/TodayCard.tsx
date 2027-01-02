@@ -11,11 +11,14 @@ import {
   MapPin,
   Navigation,
   Plus,
+  RotateCcw,
   Route,
   Sparkles,
+  Trash2,
   Umbrella,
   Utensils,
   Wallet,
+  X,
 } from 'lucide-react';
 import type { ActivitySlot, BaseAccommodation, ExpenseCategory, Trip, TripDay, TripExpense } from '../types/trip';
 import { uid } from '../types/trip';
@@ -27,12 +30,16 @@ interface TodayCardProps {
   day: TripDay;
   dayIndex: number;
   isLiveToday: boolean;
+  isDuringTrip?: boolean;
   aiBusy?: boolean;
   onStepDay?: (delta: -1 | 1) => void;
+  onJumpToday?: () => void;
+  onClose?: () => void;
   onJumpToDay: (dayId: string) => void;
   onReplaceSlot: (day: TripDay, slot: ActivitySlot) => void;
   onQuickAiSos?: (instruction: string) => void;
   onAddExpense?: (expense: TripExpense) => void;
+  onDeleteExpense?: (expenseId: string) => void;
   onToast: (msg: string) => void;
 }
 
@@ -53,19 +60,20 @@ function loadDoneSlotIds(tripId: string): string[] {
   }
 }
 
-function buildMultiStopMapsUrl(day: TripDay, destination: string, base?: BaseAccommodation): string {
+function buildMultiStopMapsUrl(day: TripDay, destination: string, mode: Trip['transportMode']): string {
   const stops = day.slots
     .map((s) => (s.mapsQuery || `${s.title} ${destination}`).trim())
     .filter(Boolean);
   if (stops.length === 0) {
     return mapsSearchUrl(destination);
   }
-  const dest = base?.privateAddress || base?.mapsQuery || stops[stops.length - 1];
-  const waypoints = stops.slice(0, base ? stops.length : stops.length - 1);
+  const travelmode = mode === 'walking' ? 'walking' : mode === 'transit' ? 'transit' : 'driving';
+  const dest = stops[stops.length - 1];
+  const waypoints = stops.slice(0, -1);
   const params = new URLSearchParams({
     api: '1',
     destination: dest,
-    travelmode: 'driving',
+    travelmode,
   });
   if (waypoints.length > 0) {
     params.set('waypoints', waypoints.join('|'));
@@ -78,12 +86,16 @@ export function TodayCard({
   day,
   dayIndex,
   isLiveToday,
+  isDuringTrip,
   aiBusy,
   onStepDay,
+  onJumpToday,
+  onClose,
   onJumpToDay,
   onReplaceSlot,
   onQuickAiSos,
   onAddExpense,
+  onDeleteExpense,
   onToast,
 }: TodayCardProps) {
   const { lang } = useI18n();
@@ -123,7 +135,7 @@ export function TodayCard({
         : mapsCoordsUrl(base.lat, base.lng, base.name)
     : undefined;
 
-  const dayRouteUrl = buildMultiStopMapsUrl(day, trip.destination, base);
+  const dayRouteUrl = buildMultiStopMapsUrl(day, trip.destination, trip.transportMode);
 
   const todayExpenses = (trip.expenses ?? []).filter((e) => e.date === day.date);
   const todaySpent = todayExpenses.reduce((sum, e) => sum + e.amount, 0);
@@ -159,7 +171,7 @@ export function TodayCard({
     >
       {/* Top Cockpit Bar */}
       <div className="flex-between flex-wrap" style={{ gap: 8 }}>
-        <div className="flex-row" style={{ gap: 8 }}>
+        <div className="flex-row flex-wrap" style={{ gap: 6 }}>
           <span
             className="badge badge-primary"
             style={{ background: 'var(--primary)', color: '#fff' }}
@@ -192,6 +204,16 @@ export function TodayCard({
               </button>
             </div>
           )}
+          {isDuringTrip && !isLiveToday && onJumpToday && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ padding: '2px 8px', fontSize: '0.73rem' }}
+              onClick={onJumpToday}
+            >
+              {lang === 'fr' ? 'Revenir à aujourd’hui' : 'Back to today'}
+            </button>
+          )}
         </div>
         <div className="flex-row flex-wrap" style={{ gap: 6 }}>
           {day.slots.length > 0 && (
@@ -206,6 +228,16 @@ export function TodayCard({
             >
               {day.weather.icon} {day.weather.tempMax}°/{day.weather.tempMin}° · {day.weather.precipProb}%
             </span>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              className="btn-icon btn-icon-sm"
+              onClick={onClose}
+              aria-label={lang === 'fr' ? 'Fermer le mode Sur place' : 'Close On-the-road mode'}
+            >
+              <X size={14} />
+            </button>
           )}
         </div>
       </div>
@@ -343,7 +375,19 @@ export function TodayCard({
                     {slot.title}
                   </div>
 
-                  {!isDone && (
+                  {isDone ? (
+                    <div className="flex-row" style={{ gap: 6, paddingTop: 2 }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ padding: '2px 8px', fontSize: '0.73rem' }}
+                        onClick={() => toggleDone(slot.id)}
+                      >
+                        <RotateCcw size={12} />
+                        {lang === 'fr' ? 'Annuler' : 'Undo'}
+                      </button>
+                    </div>
+                  ) : (
                     <div className="flex-row flex-wrap" style={{ gap: 6, paddingTop: 2 }}>
                       <a
                         href={mapsSearchUrl(slot.mapsQuery || `${slot.title} ${trip.destination}`)}
@@ -460,29 +504,29 @@ export function TodayCard({
                 {(lang === 'fr'
                   ? [
                       {
-                        label: '🌧️ Il pleut : adapte cette journée à l’abri',
+                        label: '🌧️ Pluie : passer à l’abri',
                         prompt: `Il pleut aujourd’hui sur ${day.shortLabel} (${day.title}, base ${day.baseName}). Remplace les activités extérieures exposées de cette journée uniquement par des visites abritées, culturelles ou gourmandes proches de ${day.baseName}.`,
                       },
                       {
-                        label: '😴 Fatigués : allège la fin de journée',
+                        label: '😴 Fatigués : alléger le jour',
                         prompt: `Nous sommes fatigués sur ${day.shortLabel} (${day.title}). Allège cette journée en gardant uniquement l’essentiel sans long trajet et ajoute une pause café/détente locale près de ${day.baseName}.`,
                       },
                       {
-                        label: '⏱️ 2h de libre : ajoute une pépite toute proche',
+                        label: '⏱️ 2h libres : pépite à <15 min',
                         prompt: `Nous avons 2h de libre sur ${day.shortLabel} autour de ${day.baseName}. Ajoute une petite pépite locale authentique à moins de 15 min de trajet.`,
                       },
                     ]
                   : [
                       {
-                        label: '🌧️ Rainy day: switch to sheltered spots',
+                        label: '🌧️ Rain: sheltered plan',
                         prompt: `It is raining today on ${day.shortLabel} (${day.title}, base ${day.baseName}). Replace exposed outdoor activities on this day only with sheltered cultural/indoor or foodie stops near ${day.baseName}.`,
                       },
                       {
-                        label: '😴 Tired: lighten the rest of today',
+                        label: '😴 Tired: lighten today',
                         prompt: `We feel tired on ${day.shortLabel} (${day.title}). Lighten this day to essentials with minimal travel and add a relaxing local cafe/viewpoint near ${day.baseName}.`,
                       },
                       {
-                        label: '⏱️ 2h free: add a nearby hidden gem',
+                        label: '⏱️ 2h free: nearby gem',
                         prompt: `We have 2 free hours on ${day.shortLabel} near ${day.baseName}. Add an authentic nearby hidden gem within 15 min.`,
                       },
                     ]
@@ -517,8 +561,8 @@ export function TodayCard({
             </strong>
             <span className="text-xs text-muted">
               {lang === 'fr'
-                ? `Jour : ${todaySpent} € · Total voyage : ${totalSpent} €${trip.totalBudget ? ` / ${trip.totalBudget} €` : ''}`
-                : `Today: €${todaySpent} · Trip total: €${totalSpent}${trip.totalBudget ? ` / €${trip.totalBudget}` : ''}`}
+                ? `Jour : ${todaySpent} € · Total : ${totalSpent} €${trip.totalBudget ? ` / ${trip.totalBudget} €` : ''}`
+                : `Today: €${todaySpent} · Total: €${totalSpent}${trip.totalBudget ? ` / €${trip.totalBudget}` : ''}`}
             </span>
           </div>
           <div className="flex-row flex-wrap" style={{ gap: 6 }}>
@@ -541,31 +585,56 @@ export function TodayCard({
               </button>
             ))}
           </div>
-          <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+          <div className="form-grid form-grid-2" style={{ gap: 6 }}>
             <input
               type="number"
-              min={0.5}
+              inputMode="decimal"
+              min={0.01}
               step="any"
               required
               className="input"
-              style={{ width: 100, padding: '6px 9px' }}
-              placeholder="€"
+              style={{ padding: '6px 9px' }}
+              placeholder={lang === 'fr' ? 'Montant (€)' : 'Amount (€)'}
               value={expAmount}
               onChange={(e) => setExpAmount(e.target.value)}
             />
             <input
               type="text"
               className="input"
-              style={{ flex: 1, minWidth: 140, padding: '6px 9px' }}
+              style={{ padding: '6px 9px' }}
               placeholder={lang === 'fr' ? 'Ex : Café, parking, déjeuner…' : 'E.g. Coffee, parking, lunch…'}
               value={expLabel}
               onChange={(e) => setExpLabel(e.target.value)}
             />
-            <button type="submit" className="btn btn-primary btn-sm">
-              <Plus size={13} />
-              {lang === 'fr' ? 'Ajouter' : 'Add'}
-            </button>
           </div>
+          <button type="submit" className="btn btn-primary btn-sm" style={{ width: '100%' }}>
+            <Plus size={13} />
+            {lang === 'fr' ? 'Ajouter cette dépense' : 'Add expense'}
+          </button>
+
+          {todayExpenses.length > 0 && (
+            <div className="stack-xs" style={{ paddingTop: 4, borderTop: '1px dashed var(--border)' }}>
+              {todayExpenses.slice(-3).reverse().map((exp) => (
+                <div key={exp.id} className="flex-between text-xs" style={{ gap: 8 }}>
+                  <span className="truncate">{exp.label}</span>
+                  <div className="flex-row" style={{ gap: 6, flexShrink: 0 }}>
+                    <strong>{exp.amount} €</strong>
+                    {onDeleteExpense && (
+                      <button
+                        type="button"
+                        className="btn-icon btn-icon-sm"
+                        style={{ color: 'var(--danger)' }}
+                        aria-label={lang === 'fr' ? 'Supprimer la dépense' : 'Delete expense'}
+                        onClick={() => onDeleteExpense(exp.id)}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </form>
       )}
 

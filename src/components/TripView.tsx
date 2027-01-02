@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -32,12 +32,14 @@ import { auditFinalTrip, enhanceTripWithAI, isAIConfigured, type TripAuditResult
 import { analyzeTripCoherence } from '../services/coherence';
 import { photoCanonicalKey, searchWikimediaPhotos } from '../services/media';
 import { estimateSegmentMinutes, formatDurationMinutes, mapsCoordsUrl, mapsSearchUrl, searchPlaces } from '../services/geocoding';
+import { safeHttpUrl } from '../utils/urlSafety';
 import { useI18n } from '../i18n/useI18n';
 import { DayCard } from './DayCard';
 import { DayReorderBar } from './DayReorderBar';
-import { MapView } from './MapView';
 import { RestaurantsView } from './RestaurantsView';
 import { CultureView } from './CultureView';
+
+const MapView = lazy(() => import('./MapView').then((m) => ({ default: m.MapView })));
 import { HighlightsView } from './HighlightsView';
 import { MissedClassicsView } from './MissedClassicsView';
 import { PracticalView } from './PracticalView';
@@ -513,7 +515,7 @@ export function TripView({
         areaLabel: baseDraft.areaLabel.trim() || trip.destination,
         privateAddress: baseDraft.privateAddress?.trim() || undefined,
         bookingRef: baseDraft.bookingRef?.trim() || undefined,
-        mapsQuery: baseDraft.privateAddress?.trim() || `${baseDraft.name.trim()} ${trip.destination}`.trim(),
+        mapsQuery: `${baseDraft.name.trim()} ${trip.destination}`.trim(),
         lat,
         lng,
       };
@@ -1130,18 +1132,22 @@ export function TripView({
                 style={{ width: 1, height: 18, background: 'var(--border-strong)', margin: '0 2px', flexShrink: 0 }}
               />
             )}
-            {trip.quickLinks.map((ql) => (
-              <a
-                key={ql.id}
-                href={ql.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="quick-link-pill"
-              >
-                <span>{ql.label}</span>
-                <ExternalLink size={11} style={{ opacity: 0.65 }} />
-              </a>
-            ))}
+            {trip.quickLinks.map((ql) => {
+              const safeUrl = safeHttpUrl(ql.url);
+              if (!safeUrl) return null;
+              return (
+                <a
+                  key={ql.id}
+                  href={safeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="quick-link-pill"
+                >
+                  <span>{ql.label}</span>
+                  <ExternalLink size={11} style={{ opacity: 0.65 }} />
+                </a>
+              );
+            })}
             {hasPrivateData && (
               <button
                 type="button"
@@ -1441,12 +1447,11 @@ export function TripView({
           day={liveDay}
           dayIndex={safeLiveIdx}
           isLiveToday={isDuringTrip && safeLiveIdx === todayIdx}
+          isDuringTrip={isDuringTrip}
           aiBusy={aiAdjustBusy}
-          onStepDay={
-            !isDuringTrip
-              ? (delta) => setLiveDayIdx((i) => Math.min(trip.days.length - 1, Math.max(0, i + delta)))
-              : undefined
-          }
+          onStepDay={(delta) => setLiveDayIdx((i) => Math.min(trip.days.length - 1, Math.max(0, i + delta)))}
+          onJumpToday={isDuringTrip ? () => setLiveDayIdx(todayIdx) : undefined}
+          onClose={() => setLiveMode(false)}
           onJumpToDay={jumpToDay}
           onReplaceSlot={(day, slot) => setSlotAction({ day, slot, mode: 'replace' })}
           onQuickAiSos={!isSharedPreview ? (prompt) => void handleQuickAiAdjust(prompt) : undefined}
@@ -1456,6 +1461,16 @@ export function TripView({
                   onUpdateTrip({
                     ...trip,
                     expenses: [...(trip.expenses ?? []), expense],
+                    updatedAt: new Date().toISOString(),
+                  })
+              : undefined
+          }
+          onDeleteExpense={
+            !isSharedPreview
+              ? (expenseId) =>
+                  onUpdateTrip({
+                    ...trip,
+                    expenses: (trip.expenses ?? []).filter((e) => e.id !== expenseId),
                     updatedAt: new Date().toISOString(),
                   })
               : undefined
@@ -1786,30 +1801,32 @@ export function TripView({
         );
       })()}
 
-      {/* Interactive Weather Strip */}
-      <section className="stack-xs no-print">
-        <div className="flex-between">
-          <span className="text-xs font-bold text-muted" style={{ textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            {t('weatherStripTitle')}
-          </span>
-          {trip.days[0]?.weather?.isSeasonalAverage && (
-            <span className="badge badge-info">{t('seasonalBadge')}</span>
-          )}
-        </div>
-        <div className="weather-strip hide-scrollbar">
-          {trip.days.map((d) => (
-            <button key={d.id} type="button" className="weather-tile" onClick={() => jumpToDay(d.id)}>
-              <span className="text-xs font-bold text-muted">{d.shortLabel}</span>
-              <span className="text-sm font-bold">
-                {d.weather ? `${d.weather.icon} ${d.weather.tempMax}°` : '·'}
-              </span>
-              <span className="text-xs text-muted truncate" style={{ maxWidth: '100%' }}>
-                {d.weather ? `${d.weather.precipProb}% · ` : ''}{d.baseName}
-              </span>
-            </button>
-          ))}
-        </div>
-      </section>
+      {/* Interactive Weather Strip (scoped to Itinerary tab for cleaner mobile navigation) */}
+      {activeTab === 'programme' && (
+        <section className="stack-xs no-print">
+          <div className="flex-between">
+            <span className="text-xs font-bold text-muted" style={{ textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+              {t('weatherStripTitle')}
+            </span>
+            {trip.days[0]?.weather?.isSeasonalAverage && (
+              <span className="badge badge-info">{t('seasonalBadge')}</span>
+            )}
+          </div>
+          <div className="weather-strip hide-scrollbar">
+            {trip.days.map((d) => (
+              <button key={d.id} type="button" className="weather-tile" onClick={() => jumpToDay(d.id)}>
+                <span className="text-xs font-bold text-muted">{d.shortLabel}</span>
+                <span className="text-sm font-bold">
+                  {d.weather ? `${d.weather.icon} ${d.weather.tempMax}°` : '·'}
+                </span>
+                <span className="text-xs text-muted truncate" style={{ maxWidth: '100%' }}>
+                  {d.weather ? `${d.weather.precipProb}% · ` : ''}{d.baseName}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Desktop Tabs */}
       <nav className="desktop-tabs no-print" aria-label="Sections">
@@ -1962,13 +1979,22 @@ export function TripView({
       )}
 
       {activeTab === 'carte' && (
-        <MapView
-          trip={trip}
-          editMode={editMode}
-          onUpdatePoints={(mapPoints) =>
-            onUpdateTrip({ ...trip, mapPoints, updatedAt: new Date().toISOString() })
+        <Suspense
+          fallback={
+            <div className="card card-pad flex-row text-sm text-secondary" style={{ justifyContent: 'center', padding: 32 }}>
+              <Loader2 size={16} className="spin text-primary" />
+              <span>{lang === 'fr' ? 'Chargement de la carte…' : 'Loading map…'}</span>
+            </div>
           }
-        />
+        >
+          <MapView
+            trip={trip}
+            editMode={editMode}
+            onUpdatePoints={(mapPoints) =>
+              onUpdateTrip({ ...trip, mapPoints, updatedAt: new Date().toISOString() })
+            }
+          />
+        </Suspense>
       )}
 
       {activeTab === 'restos' && (

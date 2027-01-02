@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { X } from 'lucide-react';
 import { useI18n } from '../i18n/useI18n';
+import { safeImageUrl } from '../utils/urlSafety';
 
 interface LightboxProps {
   src: string;
@@ -10,6 +11,7 @@ interface LightboxProps {
 
 export function Lightbox({ src, caption, onClose }: LightboxProps) {
   const { t } = useI18n();
+  const safeSrc = safeImageUrl(src);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -18,6 +20,8 @@ export function Lightbox({ src, caption, onClose }: LightboxProps) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  if (!safeSrc) return null;
 
   return (
     <div className="lightbox-overlay" role="dialog" aria-modal="true" onClick={onClose}>
@@ -30,7 +34,7 @@ export function Lightbox({ src, caption, onClose }: LightboxProps) {
           {t('close')}
         </button>
       </div>
-      <img src={src} alt={caption || ''} onClick={(e) => e.stopPropagation()} />
+      <img src={safeSrc} alt={caption || ''} referrerPolicy="no-referrer" onClick={(e) => e.stopPropagation()} />
     </div>
   );
 }

@@ -17,7 +17,12 @@ const QUALITY_BOOST =
   /(featured|quality|valued|panorama|landscape|sunset|sunrise|aerial|view|coast|cliff|valley|waterfall|beach|mountain|cathedral|palace|temple|square|statue|bridge|harbour|harbor|bay)/i;
 
 export function photoCanonicalKey(photo: Pick<PhotoResult, 'title' | 'thumbUrl'>): string {
-  const normTitle = photo.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const normTitle = photo.title
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
   if (normTitle.length >= 6) return normTitle;
   return photo.thumbUrl.split('?')[0].toLowerCase();
 }

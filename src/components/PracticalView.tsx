@@ -15,6 +15,7 @@ import { uid } from '../types/trip';
 import { enhanceTripWithAI, isAIConfigured } from '../services/aiPlanner';
 import { exportTripIcs } from '../services/calendar';
 import { useI18n } from '../i18n/useI18n';
+import { safeHttpUrl, safeTelHref } from '../utils/urlSafety';
 import { BudgetTracker } from './BudgetTracker';
 
 interface PracticalViewProps {
@@ -246,13 +247,13 @@ export function PracticalView({
                 <div className="flex-row flex-wrap">
                   <span className="badge badge-neutral">{catLabel(item.category)}</span>
                   {item.dueLabel && <span className="text-xs text-muted">{item.dueLabel}</span>}
-                  {item.url && (
-                    <a href={item.url} target="_blank" rel="noopener noreferrer" className="text-xs text-primary font-semibold">
+                  {safeHttpUrl(item.url) && (
+                    <a href={safeHttpUrl(item.url)} target="_blank" rel="noopener noreferrer" className="text-xs text-primary font-semibold">
                       Lien ↗
                     </a>
                   )}
-                  {item.phone && (
-                    <a href={`tel:${item.phone.replace(/\s+/g, '')}`} className="text-xs text-primary font-semibold">
+                  {safeTelHref(item.phone) && (
+                    <a href={safeTelHref(item.phone)} className="text-xs text-primary font-semibold">
                       {item.phone}
                     </a>
                   )}
@@ -295,10 +296,11 @@ export function PracticalView({
               className="stack-xs"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!linkDraft.label.trim() || !linkDraft.url.trim()) return;
+                const validUrl = safeHttpUrl(linkDraft.url);
+                if (!linkDraft.label.trim() || !validUrl) return;
                 onUpdateTrip({
                   ...trip,
-                  quickLinks: [...trip.quickLinks, { id: uid('ql'), label: linkDraft.label.trim(), url: linkDraft.url.trim() }],
+                  quickLinks: [...trip.quickLinks, { id: uid('ql'), label: linkDraft.label.trim(), url: validUrl }],
                   updatedAt: new Date().toISOString(),
                 });
                 setLinkDraft({ label: '', url: '' });
@@ -311,9 +313,12 @@ export function PracticalView({
             </form>
           )}
           <div className="stack-xs">
-            {trip.quickLinks.map((ql) => (
+            {trip.quickLinks.map((ql) => {
+              const safeUrl = safeHttpUrl(ql.url);
+              if (!safeUrl) return null;
+              return (
               <div key={ql.id} className="flex-between">
-                <a href={ql.url} target="_blank" rel="noopener noreferrer" className="flex-row text-sm font-semibold text-primary">
+                <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="flex-row text-sm font-semibold text-primary">
                   <ExternalLink size={14} />
                   {ql.label}
                 </a>
@@ -334,7 +339,8 @@ export function PracticalView({
                   </button>
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 

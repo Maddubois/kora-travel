@@ -4,17 +4,22 @@ const DEFAULT_DAILY_LIMIT = 15;
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const MAX_PROMPT_CHARS = 18000;
 
-// Per-instance IP quota bucket (resets every 24h; add Upstash Redis later for multi-region scale)
+// Per-instance IP quota bucket (resets every 24h; bounded to prevent memory exhaustion)
+const MAX_BUCKETS = 2000;
 const ipBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function getAllowedOrigin(origin: string | undefined, host: string | undefined): string | null {
-  if (!origin) return '*';
+  // Never emit Access-Control-Allow-Origin: * when Origin header is absent
+  if (!origin) return null;
   const clean = origin.toLowerCase();
+  const vercelUrl = process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL.toLowerCase()}` : null;
 
-  // Always allow same host, Vercel previews, GitHub Pages, Capacitor native WebViews, and local dev
+  // Strictly allow only same host, this project's Vercel deployments, GitHub Pages, Capacitor WebViews, and local dev
   if (
     (host && (clean === `https://${host.toLowerCase()}` || clean === `http://${host.toLowerCase()}`)) ||
-    /^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(clean) ||
+    (vercelUrl && clean === vercelUrl) ||
+    clean === 'https://kora-travel.vercel.app' ||
+    /^https:\/\/kora-travel(-[a-z0-9-]+)?\.vercel\.app$/.test(clean) ||
     clean === 'https://maddubois.github.io' ||
     clean === 'capacitor://localhost' ||
     clean === 'https://localhost' ||
@@ -33,9 +38,10 @@ function getAllowedOrigin(origin: string | undefined, host: string | undefined):
 }
 
 function getClientIp(req: IncomingMessage): string {
-  const xff = req.headers['x-forwarded-for'];
-  if (typeof xff === 'string' && xff.trim()) {
-    return xff.split(',')[0].trim();
+  // Prefer Vercel edge-set non-spoofable headers before falling back to socket address
+  const vercelIp = req.headers['x-vercel-forwarded-for'];
+  if (typeof vercelIp === 'string' && vercelIp.trim()) {
+    return vercelIp.split(',')[0].trim();
   }
   const realIp = req.headers['x-real-ip'];
   if (typeof realIp === 'string' && realIp.trim()) {
@@ -47,6 +53,18 @@ function getClientIp(req: IncomingMessage): string {
 function checkRateLimit(ip: string): { allowed: boolean; remaining: number; limit: number } {
   const limit = Math.max(1, Number(process.env.AI_DAILY_LIMIT || DEFAULT_DAILY_LIMIT));
   const now = Date.now();
+
+  // Prune expired buckets if map grows large
+  if (ipBuckets.size >= MAX_BUCKETS) {
+    for (const [k, v] of ipBuckets.entries()) {
+      if (now > v.resetAt) ipBuckets.delete(k);
+    }
+    if (ipBuckets.size >= MAX_BUCKETS) {
+      const oldestKey = ipBuckets.keys().next().value;
+      if (oldestKey) ipBuckets.delete(oldestKey);
+    }
+  }
+
   const existing = ipBuckets.get(ip);
 
   if (!existing || now > existing.resetAt) {
@@ -74,6 +92,9 @@ function refundRateLimit(ip: string): void {
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   const existing = (req as IncomingMessage & { body?: unknown }).body;
   if (existing && typeof existing === 'object') {
+    if (Buffer.byteLength(JSON.stringify(existing), 'utf8') > MAX_BODY_BYTES) {
+      throw new Error('Request body too large');
+    }
     return existing as Record<string, unknown>;
   }
   if (typeof existing === 'string' && existing.trim()) {
@@ -103,6 +124,8 @@ function sendJson(res: ServerResponse, status: number, payload: unknown, corsOri
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.statusCode = status;
   res.end(JSON.stringify(payload));
@@ -150,7 +173,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     return sendJson(
       res,
       503,
-      { error: 'GEMINI_API_KEY is not configured on the server yet.' },
+      { error: 'AI service is temporarily unavailable.' },
       corsOrigin,
     );
   }
@@ -159,8 +182,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   try {
     body = await readJsonBody(req);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Invalid JSON body';
-    return sendJson(res, msg.includes('too large') ? 413 : 400, { error: msg }, corsOrigin);
+    const isTooLarge = err instanceof Error && err.message.includes('too large');
+    return sendJson(
+      res,
+      isTooLarge ? 413 : 400,
+      { error: isTooLarge ? 'Request body too large' : 'Invalid JSON body' },
+      corsOrigin,
+    );
   }
 
   const systemPrompt = typeof body.systemPrompt === 'string' ? body.systemPrompt : '';
@@ -194,10 +222,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   const callGemini = async (model: string, timeoutMs: number) => {
     const upstream = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
         signal: AbortSignal.timeout(timeoutMs),
         body: JSON.stringify({
           system_instruction: { parts: [{ text: systemPrompt }] },
@@ -222,23 +253,22 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     try {
       data = rawText ? (JSON.parse(rawText) as typeof data) : {};
     } catch {
-      return { ok: false as const, status: upstream.status, error: `Gemini returned non-JSON response (HTTP ${upstream.status})` };
+      return { ok: false as const, status: upstream.status };
     }
     if (!upstream.ok) {
-      return { ok: false as const, status: upstream.status, error: data.error?.message || `Gemini HTTP ${upstream.status}` };
+      return { ok: false as const, status: upstream.status };
     }
     const parts = data.candidates?.[0]?.content?.parts ?? [];
     const text =
       parts.find((p) => !p.thought && typeof p.text === 'string' && p.text.trim())?.text ??
       parts.map((p) => p.text ?? '').join('');
     if (!text.trim()) {
-      return { ok: false as const, status: 502, error: 'Empty response from Gemini' };
+      return { ok: false as const, status: 502 };
     }
     return { ok: true as const, text, model };
   };
 
   try {
-    let lastError = 'Server error';
     let lastStatus = 502;
     for (let i = 0; i < modelsToTry.length; i++) {
       const m = modelsToTry[i];
@@ -248,24 +278,22 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         if (result.ok) {
           return sendJson(res, 200, { text: result.text, model: result.model }, corsOrigin);
         }
-        lastError = result.error;
         lastStatus = result.status;
-      } catch (err) {
-        lastError = err instanceof Error ? err.message : 'Upstream timeout';
+      } catch {
         lastStatus = 504;
       }
     }
     if (lastStatus >= 500 || lastStatus === 404 || lastStatus === 429) {
       refundRateLimit(ip);
     }
-    return sendJson(res, 502, { error: lastError }, corsOrigin);
-  } catch (err) {
-    refundRateLimit(ip);
     return sendJson(
       res,
-      502,
-      { error: err instanceof Error ? err.message : 'Server error' },
+      lastStatus === 504 ? 504 : 502,
+      { error: lastStatus === 504 ? 'AI request timed out. Please retry.' : 'AI provider temporarily unavailable.' },
       corsOrigin,
     );
+  } catch {
+    refundRateLimit(ip);
+    return sendJson(res, 502, { error: 'AI service error. Please retry.' }, corsOrigin);
   }
 }

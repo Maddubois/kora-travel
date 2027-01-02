@@ -40,13 +40,25 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,svg,png,ico,woff2}'],
         runtimeCaching: [
           {
-            urlPattern: /^https:\/\/(upload\.wikimedia\.org|thumb\.wikimedia\.org|commons\.wikimedia\.org)\/.*/i,
+            urlPattern: /^https:\/\/(upload\.wikimedia\.org|thumb\.wikimedia\.org)\/.*/i,
             handler: 'CacheFirst',
             options: {
               cacheName: 'kora-wikimedia-images',
               expiration: {
-                maxEntries: 80,
+                maxEntries: 120,
                 maxAgeSeconds: 60 * 60 * 24 * 14,
+              },
+              cacheableResponse: { statuses: [200] },
+            },
+          },
+          {
+            urlPattern: /^https:\/\/(server\.arcgisonline\.com|[a-c]\.tile\.openstreetmap\.org)\/.*/i,
+            handler: 'StaleWhileRevalidate',
+            options: {
+              cacheName: 'kora-map-tiles',
+              expiration: {
+                maxEntries: 250,
+                maxAgeSeconds: 60 * 60 * 24 * 30,
               },
               cacheableResponse: { statuses: [0, 200] },
             },
@@ -61,11 +73,21 @@ export default defineConfig({
                 maxEntries: 40,
                 maxAgeSeconds: 60 * 60 * 6,
               },
-              cacheableResponse: { statuses: [0, 200] },
+              cacheableResponse: { statuses: [200] },
             },
           },
         ],
       },
     }),
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/leaflet')) return 'leaflet';
+          if (id.includes('node_modules/react') || id.includes('node_modules/lucide-react')) return 'vendor';
+        },
+      },
+    },
+  },
 });

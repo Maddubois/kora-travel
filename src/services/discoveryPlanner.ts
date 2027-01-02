@@ -206,6 +206,7 @@ export function enumerateDates(startIso: string, endIso: string): string[] {
 
 function formatDayLabels(isoDate: string, lang: 'fr' | 'en'): { shortLabel: string; fullLabel: string } {
   const d = new Date(`${isoDate}T12:00:00Z`);
+  if (Number.isNaN(d.getTime())) return { shortLabel: isoDate, fullLabel: isoDate };
   const locale = lang === 'fr' ? 'fr-FR' : 'en-US';
   const wdShort = new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(d).replace('.', '');
   const dayNum = d.getUTCDate();
@@ -220,12 +221,18 @@ export function computeDateRangeLabel(startIso: string, endIso: string, lang: 'f
   const locale = lang === 'fr' ? 'fr-FR' : 'en-US';
   const s = new Date(`${startIso}T12:00:00Z`);
   const e = new Date(`${endIso}T12:00:00Z`);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) {
+    return `${startIso} – ${endIso}`;
+  }
   const sFmt = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short' }).format(s);
   const eFmt = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric' }).format(e);
   return `${sFmt} – ${eFmt}`;
 }
 
 export function assignBaseForDate(isoDate: string, bases: BaseAccommodation[]): BaseAccommodation {
+  if (bases.length === 0) {
+    return { id: 'base-fallback', name: '', areaLabel: '', checkIn: isoDate, checkOut: isoDate, lat: 0, lng: 0 };
+  }
   for (const b of bases) {
     if (b.checkIn && b.checkOut && isoDate >= b.checkIn && isoDate < b.checkOut) {
       return b;
@@ -235,6 +242,9 @@ export function assignBaseForDate(isoDate: string, bases: BaseAccommodation[]): 
     if (b.checkIn && b.checkOut && isoDate >= b.checkIn && isoDate <= b.checkOut) {
       return b;
     }
+  }
+  if (bases[0].checkIn && isoDate < bases[0].checkIn) {
+    return bases[0];
   }
   return bases[bases.length - 1];
 }
@@ -774,7 +784,12 @@ export async function generateDiscoveryTrip(
 
   // 9) Live Weather enrichment
   onProgress?.('progressWeather');
-  const daysWithWeather = await fetchTripWeather(resolvedBases, days, lang);
+  let daysWithWeather = days;
+  try {
+    daysWithWeather = await fetchTripWeather(resolvedBases, days, lang);
+  } catch {
+    // Keep discovery trip succeeding even when Open-Meteo is offline
+  }
 
   // 10) Compute travel time matrix
   onProgress?.('progressFinalize');
@@ -786,6 +801,7 @@ export async function generateDiscoveryTrip(
     title: input.title.trim() || (lang === 'fr' ? `Escapade · ${input.destination}` : `Trip · ${input.destination}`),
     destination: input.destination,
     country: input.country,
+    departureCity: input.departureCity,
     subtitle:
       input.notes.trim() ||
       (lang === 'fr'
@@ -800,7 +816,7 @@ export async function generateDiscoveryTrip(
     heroImageCaption: heroPhoto?.caption || input.destination,
     bases: resolvedBases,
     days: daysWithWeather,
-    dayRoutes,
+    dayRoutes: optimizeDayRoutes(dayRoutes, enrichedPoints),
     mapPoints: enrichedPoints,
     restaurants,
     culturalEvents,

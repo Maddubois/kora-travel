@@ -3,6 +3,7 @@ import { ArrowLeftRight, Clock, Globe, Loader2, MapPin, Sparkles, X } from 'luci
 import type { ActivitySlot, AISettings, Trip, TripDay } from '../types/trip';
 import { isAIConfigured, suggestSlotReplacements } from '../services/aiPlanner';
 import { mapsSearchUrl } from '../services/geocoding';
+import { safeHttpUrl } from '../utils/urlSafety';
 import { useI18n } from '../i18n/useI18n';
 
 interface SlotActionModalProps {
@@ -296,8 +297,8 @@ export function SlotActionModal({
                               <MapPin size={12} /> GPS
                             </a>
                           )}
-                          {opt.website && (
-                            <a href={opt.website} target="_blank" rel="noopener noreferrer" className="btn btn-secondary btn-sm">
+                          {safeHttpUrl(opt.website) && (
+                            <a href={safeHttpUrl(opt.website)} target="_blank" rel="noopener noreferrer" className="btn btn-secondary btn-sm">
                               <Globe size={12} /> {t('webBtn')}
                             </a>
                           )}

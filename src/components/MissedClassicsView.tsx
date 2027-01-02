@@ -3,6 +3,7 @@ import { CalendarPlus, ImagePlus, Loader2, Plus, Sparkles, Trash2 } from 'lucide
 import type { MissedClassic, TripDay } from '../types/trip';
 import { uid } from '../types/trip';
 import { useI18n } from '../i18n/useI18n';
+import { safeImageUrl } from '../utils/urlSafety';
 import { PhotoPickerModal } from './PhotoPickerModal';
 
 interface MissedClassicsViewProps {
@@ -83,15 +84,17 @@ export function MissedClassicsView({
       <div className="cards-grid-2">
         {items.map((item) => {
           const isIntegrating = integratingId === item.id;
+          const safeImg = safeImageUrl(item.imageUrl);
           return (
             <article key={item.id} className="media-card">
-              {item.imageUrl && (
+              {safeImg && (
                 <div className="media-card-img">
                   <img
-                    src={item.imageUrl}
+                    src={safeImg}
                     alt={item.title}
                     loading="lazy"
-                    onClick={() => onLightbox(item.imageUrl!, item.title)}
+                    referrerPolicy="no-referrer"
+                    onClick={() => onLightbox(safeImg, item.title)}
                   />
                   {editMode && (
                     <button

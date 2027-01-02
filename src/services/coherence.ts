@@ -153,29 +153,35 @@ export function analyzeTripCoherence(trip: Trip, lang: 'fr' | 'en' = 'fr'): Cohe
 
     // 2d. Closed restaurant day conflict
     if (day.date && /^\d{4}-\d{2}-\d{2}$/.test(day.date)) {
-      const wd = new Date(`${day.date}T12:00:00Z`).getUTCDay();
-      const frDay = WEEKDAY_FR[wd];
-      const enDay = WEEKDAY_EN[wd];
-      for (const meal of day.meals) {
-        const rest = restByNormName.get(meal.name.trim().toLowerCase());
-        const closed = (rest?.closedDays ?? '').toLowerCase();
-        if (closed && (closed.includes(frDay) || closed.includes(enDay))) {
-          issues.push({
-            id: `closed-${day.id}-${meal.id}`,
-            severity: 'warning',
-            title:
-              lang === 'fr'
-                ? `${meal.name} est potentiellement fermé le ${frDay} (${day.shortLabel})`
-                : `${meal.name} may be closed on ${enDay} (${day.shortLabel})`,
-            detail:
-              lang === 'fr'
-                ? `Jours de fermeture indiqués : ${rest?.closedDays}.`
-                : `Listed closed days: ${rest?.closedDays}.`,
-            aiFixPrompt:
-              lang === 'fr'
-                ? `Remplace le restaurant « ${meal.name} » sur ${day.shortLabel} par une autre bonne table ouverte le ${frDay}.`
-                : `Replace restaurant "${meal.name}" on ${day.shortLabel} with another authentic spot open on ${enDay}.`,
-          });
+      const dObj = new Date(`${day.date}T12:00:00Z`);
+      const wd = dObj.getUTCDay();
+      if (Number.isInteger(wd) && wd >= 0 && wd <= 6 && dObj.toISOString().slice(0, 10) === day.date) {
+        const frDay = WEEKDAY_FR[wd];
+        const enDay = WEEKDAY_EN[wd];
+        const frStem = frDay.slice(0, 3);
+        const enStem = enDay.slice(0, 3);
+        const dayRegex = new RegExp(`\\b(${frDay}|${enDay}|${frStem}\\.?|${enStem}\\.?)\\b`, 'i');
+        for (const meal of day.meals) {
+          const rest = restByNormName.get(meal.name.trim().toLowerCase());
+          const closed = rest?.closedDays ?? '';
+          if (closed && dayRegex.test(closed)) {
+            issues.push({
+              id: `closed-${day.id}-${meal.id}`,
+              severity: 'warning',
+              title:
+                lang === 'fr'
+                  ? `${meal.name} est potentiellement fermé le ${frDay} (${day.shortLabel})`
+                  : `${meal.name} may be closed on ${enDay} (${day.shortLabel})`,
+              detail:
+                lang === 'fr'
+                  ? `Jours de fermeture indiqués : ${rest?.closedDays}.`
+                  : `Listed closed days: ${rest?.closedDays}.`,
+              aiFixPrompt:
+                lang === 'fr'
+                  ? `Remplace le restaurant « ${meal.name} » sur ${day.shortLabel} par une autre bonne table ouverte le ${frDay}.`
+                  : `Replace restaurant "${meal.name}" on ${day.shortLabel} with another authentic spot open on ${enDay}.`,
+            });
+          }
         }
       }
     }

@@ -3,6 +3,7 @@ import { MapPin, Phone, Plus, Trash2 } from 'lucide-react';
 import type { Restaurant } from '../types/trip';
 import { uid } from '../types/trip';
 import { mapsSearchUrl } from '../services/geocoding';
+import { safeTelHref } from '../utils/urlSafety';
 import { useI18n } from '../i18n/useI18n';
 
 interface RestaurantsViewProps {
@@ -167,8 +168,8 @@ export function RestaurantsView({ items, destination, editMode, onChange }: Rest
                   <MapPin size={13} />
                   {t('mapsBtn')}
                 </a>
-                {r.phone && (
-                  <a href={`tel:${r.phone.replace(/\s+/g, '')}`} className="btn btn-secondary btn-sm">
+                {safeTelHref(r.phone) && (
+                  <a href={safeTelHref(r.phone)} className="btn btn-secondary btn-sm">
                     <Phone size={13} />
                     {t('callBtn')}
                   </a>

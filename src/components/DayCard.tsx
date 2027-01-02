@@ -20,6 +20,7 @@ import {
 import type { ActivitySlot, BackupIdea, DayMeal, TripDay } from '../types/trip';
 import { uid } from '../types/trip';
 import { mapsSearchUrl } from '../services/geocoding';
+import { safeHttpUrl, safeImageUrl, safeTelHref } from '../utils/urlSafety';
 import { useI18n } from '../i18n/useI18n';
 import { PhotoPickerModal } from './PhotoPickerModal';
 
@@ -195,7 +196,7 @@ export function DayCard({
     }
   };
 
-  const activeImgSrc = imgStage === 0 ? day.imageUrl || '' : '';
+  const activeImgSrc = imgStage === 0 ? safeImageUrl(day.imageUrl) || '' : '';
 
   return (
     <article id={`day-${day.id}`} data-day-card-id={day.id} className="day-card">
@@ -475,14 +476,14 @@ export function DayCard({
                           {t('mapsBtn')}
                         </a>
                       )}
-                      {slot.phone && (
-                        <a href={`tel:${slot.phone.replace(/\s+/g, '')}`} className="btn btn-secondary btn-sm">
+                      {safeTelHref(slot.phone) && (
+                        <a href={safeTelHref(slot.phone)} className="btn btn-secondary btn-sm">
                           <Phone size={12} />
                           {t('callBtn')}
                         </a>
                       )}
-                      {slot.website && (
-                        <a href={slot.website} target="_blank" rel="noopener noreferrer" className="btn btn-secondary btn-sm">
+                      {safeHttpUrl(slot.website) && (
+                        <a href={safeHttpUrl(slot.website)} target="_blank" rel="noopener noreferrer" className="btn btn-secondary btn-sm">
                           <Globe size={12} />
                           {t('webBtn')}
                         </a>
