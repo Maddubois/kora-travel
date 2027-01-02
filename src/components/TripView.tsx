@@ -1441,6 +1441,7 @@ export function TripView({
           day={liveDay}
           dayIndex={safeLiveIdx}
           isLiveToday={isDuringTrip && safeLiveIdx === todayIdx}
+          aiBusy={aiAdjustBusy}
           onStepDay={
             !isDuringTrip
               ? (delta) => setLiveDayIdx((i) => Math.min(trip.days.length - 1, Math.max(0, i + delta)))
@@ -1448,6 +1449,17 @@ export function TripView({
           }
           onJumpToDay={jumpToDay}
           onReplaceSlot={(day, slot) => setSlotAction({ day, slot, mode: 'replace' })}
+          onQuickAiSos={!isSharedPreview ? (prompt) => void handleQuickAiAdjust(prompt) : undefined}
+          onAddExpense={
+            !isSharedPreview
+              ? (expense) =>
+                  onUpdateTrip({
+                    ...trip,
+                    expenses: [...(trip.expenses ?? []), expense],
+                    updatedAt: new Date().toISOString(),
+                  })
+              : undefined
+          }
           onToast={onToast}
         />
       )}
