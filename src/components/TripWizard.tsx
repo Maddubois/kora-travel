@@ -48,6 +48,23 @@ const INTEREST_KEYS: Array<{ id: string; key: TranslationKey }> = [
   { id: 'family', key: 'interestFamily' },
 ];
 
+type TunnelStepId = 'destination' | 'dates' | 'travelers' | 'bases' | 'budget';
+const TUNNEL_ORDER: TunnelStepId[] = ['destination', 'dates', 'travelers', 'bases', 'budget'];
+
+function diffDaysIso(fromIso: string, toIso: string): number {
+  const a = new Date(`${fromIso}T12:00:00Z`).getTime();
+  const b = new Date(`${toIso}T12:00:00Z`).getTime();
+  if (Number.isNaN(a) || Number.isNaN(b)) return 0;
+  return Math.round((b - a) / 86400000);
+}
+
+function addDaysIso(iso: string, delta: number): string {
+  const d = new Date(`${iso}T12:00:00Z`);
+  if (Number.isNaN(d.getTime())) return iso;
+  d.setUTCDate(d.getUTCDate() + delta);
+  return d.toISOString().slice(0, 10);
+}
+
 function defaultDates(): { start: string; end: string } {
   const s = new Date();
   s.setDate(s.getDate() + 14);
@@ -65,9 +82,20 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
   const aiReady = isAIConfigured(aiSettings);
   const speechSupported = Boolean(getSpeechRecognitionCtor());
 
-  // Default to conversational Voice + Chat mode when AI is active
+  // Default to guided Voice & Tunnel mode when AI is active
   const [mode, setMode] = useState<'assistant' | 'form'>(aiReady ? 'assistant' : 'form');
   const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [doneSteps, setDoneSteps] = useState<TunnelStepId[]>([]);
+  const [focusedStep, setFocusedStep] = useState<TunnelStepId | null>(null);
+
+  const markStepDone = (...ids: TunnelStepId[]) => {
+    setDoneSteps((prev) => {
+      const next = new Set(prev);
+      ids.forEach((id) => next.add(id));
+      return Array.from(next);
+    });
+    setFocusedStep((cur) => (cur && ids.includes(cur) ? null : cur));
+  };
 
   // Shared trip draft state (synced between Assistant and Form)
   const [destination, setDestination] = useState('');
@@ -95,23 +123,11 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
       role: 'assistant',
       content:
         lang === 'fr'
-          ? 'Parle-moi de ton voyage au micro ou à l’écrit ! Où veux-tu partir, combien de jours et à combien ? Je te poserai ensuite 1 ou 2 questions pour affiner (bases optimales, rythme, budget global & repas).'
-          : 'Tell me about your trip by voice or text! Where do you want to go, for how many days, and how many travelers? I will ask 1 or 2 follow-up questions to refine bases, pace, and overall/food budget.',
+          ? 'Choisis ci-dessous étape par étape (ou dis tout d’un coup au micro / par écrit) — tu peux passer n’importe quelle question.'
+          : 'Pick step by step below (or say everything at once by voice or text) — you can skip any step.',
     },
   ]);
-  const [quickReplies, setQuickReplies] = useState<string[]>(
-    lang === 'fr'
-      ? [
-          '6 jours en Crète en mai, nature & criques',
-          '5 jours en Écosse, châteaux & randos',
-          '1 semaine en Corse, mix jours tranquilles et intenses',
-        ]
-      : [
-          '6 days in Crete in May, nature & coves',
-          '5 days in Scotland, hikes & castles',
-          '1 week in Corsica, mix of relaxed & active days',
-        ],
-  );
+  const [quickReplies, setQuickReplies] = useState<string[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [interviewBusy, setInterviewBusy] = useState(false);
   const [listening, setListening] = useState(false);
@@ -163,18 +179,27 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
     };
   }, []);
 
-  // Auto-sync return date whenever startDate changes so endDate is NEVER before startDate
+  // Preserve the planned trip duration & shift all bases whenever startDate changes
   const handleStartDateChange = (nextStart: string) => {
-    setStartDate(nextStart);
-    if (nextStart && (!endDate || endDate < nextStart)) {
-      setEndDate(nextStart);
+    if (!nextStart) {
+      setStartDate(nextStart);
+      return;
     }
+    const prevDuration = Math.max(0, diffDaysIso(startDate, endDate));
+    const delta = diffDaysIso(startDate, nextStart);
+    const nextEnd = addDaysIso(nextStart, prevDuration);
+    setStartDate(nextStart);
+    setEndDate(nextEnd);
     setBases((prev) =>
-      prev.map((b) => ({
-        ...b,
-        checkIn: b.checkIn && b.checkIn >= nextStart ? b.checkIn : nextStart,
-        checkOut: b.checkOut && b.checkOut >= nextStart ? b.checkOut : nextStart,
-      })),
+      prev.map((b) => {
+        const shiftedIn = b.checkIn ? addDaysIso(b.checkIn, delta) : nextStart;
+        const shiftedOut = b.checkOut ? addDaysIso(b.checkOut, delta) : nextEnd;
+        return {
+          ...b,
+          checkIn: shiftedIn < nextStart ? nextStart : shiftedIn > nextEnd ? nextEnd : shiftedIn,
+          checkOut: shiftedOut < nextStart ? nextStart : shiftedOut > nextEnd ? nextEnd : shiftedOut,
+        };
+      }),
     );
   };
 
@@ -334,26 +359,48 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
       );
 
       const ex = turn.extracted;
-      if (ex.destination) setDestination(ex.destination);
+      const completedFromTurn: TunnelStepId[] = [];
+      if (ex.destination) {
+        setDestination(ex.destination);
+        completedFromTurn.push('destination');
+      }
       if (ex.country) setCountry(ex.country);
       if (ex.title) setTitle(ex.title);
       if (isValidIsoDate(ex.startDate)) {
+        const prevDur = Math.max(0, diffDaysIso(startDate, endDate));
         setStartDate(ex.startDate);
         if (isValidIsoDate(ex.endDate) && ex.endDate >= ex.startDate) {
           setEndDate(ex.endDate);
-        } else if (endDate < ex.startDate) {
-          setEndDate(ex.startDate);
+        } else {
+          setEndDate(addDaysIso(ex.startDate, prevDur));
         }
+        completedFromTurn.push('dates');
       } else if (isValidIsoDate(ex.endDate) && ex.endDate >= startDate) {
         setEndDate(ex.endDate);
+        completedFromTurn.push('dates');
       }
       if (ex.transportMode) setTransportMode(ex.transportMode);
-      if (ex.pace) setPace(ex.pace);
+      if (ex.pace) {
+        setPace(ex.pace);
+        completedFromTurn.push('travelers');
+      }
       if (typeof ex.optimizeTravelTime === 'boolean') setOptimizeTravelTime(ex.optimizeTravelTime);
-      if (typeof ex.letAiChooseBases === 'boolean') setLetAiChooseBases(ex.letAiChooseBases);
-      if (typeof ex.travelersCount === 'number' && ex.travelersCount > 0) setTravelersCount(ex.travelersCount);
-      if (typeof ex.totalBudget === 'number' && ex.totalBudget > 0) setTotalBudget(String(Math.round(ex.totalBudget)));
-      if (ex.foodBudget) setFoodBudget(ex.foodBudget);
+      if (typeof ex.letAiChooseBases === 'boolean') {
+        setLetAiChooseBases(ex.letAiChooseBases);
+        completedFromTurn.push('bases');
+      }
+      if (typeof ex.travelersCount === 'number' && ex.travelersCount > 0) {
+        setTravelersCount(ex.travelersCount);
+        completedFromTurn.push('travelers');
+      }
+      if (typeof ex.totalBudget === 'number' && ex.totalBudget > 0) {
+        setTotalBudget(String(Math.round(ex.totalBudget)));
+        completedFromTurn.push('budget');
+      }
+      if (ex.foodBudget) {
+        setFoodBudget(ex.foodBudget);
+        completedFromTurn.push('budget');
+      }
       if (Array.isArray(ex.interests) && ex.interests.length > 0) setInterests(ex.interests);
       if (ex.notes) setNotes(ex.notes);
       if (Array.isArray(ex.bases) && ex.bases.length > 0) {
@@ -367,6 +414,10 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
           })),
         );
         if (ex.letAiChooseBases === false) setLetAiChooseBases(false);
+        completedFromTurn.push('bases');
+      }
+      if (completedFromTurn.length > 0) {
+        markStepDone(...completedFromTurn);
       }
 
       setMessages([...nextMessages, { role: 'assistant', content: turn.assistantMessage }]);
@@ -621,105 +672,377 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
                 {t('cancel')}
               </button>
             </div>
-          ) : mode === 'assistant' ? (
-            <div className="stack-md">
-              {/* Live extracted summary strip (click any pill to edit directly) */}
-              <div className="draft-summary-strip">
-                <button
-                  type="button"
-                  className={`badge ${destination ? 'badge-primary' : 'badge-neutral'}`}
-                  style={{ cursor: 'pointer', border: 'none' }}
-                  onClick={() => {
-                    setStep(1);
-                    setMode('form');
-                  }}
-                >
-                  📍 {destination || (lang === 'fr' ? 'Destination à définir' : 'Destination TBD')}
-                </button>
-                <button
-                  type="button"
-                  className="badge badge-neutral"
-                  style={{ cursor: 'pointer', border: 'none' }}
-                  onClick={() => {
-                    setStep(1);
-                    setMode('form');
-                  }}
-                >
-                  📅 {startDate} → {endDate}
-                </button>
-                <button
-                  type="button"
-                  className="badge badge-neutral"
-                  style={{ cursor: 'pointer', border: 'none' }}
-                  onClick={() => {
-                    setStep(2);
-                    setMode('form');
-                  }}
-                >
-                  🏡{' '}
-                  {letAiChooseBases || bases.length === 0
-                    ? lang === 'fr' ? 'Bases choisies par l’IA' : 'AI picks best bases'
-                    : bases.map((b) => b.name).join(' · ')}
-                </button>
-                <button
-                  type="button"
-                  className="badge badge-neutral"
-                  style={{ cursor: 'pointer', border: 'none' }}
-                  onClick={() => {
-                    setStep(3);
-                    setMode('form');
-                  }}
-                >
-                  ⚡ {paceLabel(pace)} · 👥 {travelersCount}
-                </button>
-                {Number(totalBudget) > 0 && (
-                  <button
-                    type="button"
-                    className="badge badge-accent"
-                    style={{ cursor: 'pointer', border: 'none' }}
-                    onClick={() => {
-                      setStep(3);
-                      setMode('form');
-                    }}
-                  >
-                    💰 {totalBudget} €
-                  </button>
-                )}
-              </div>
+          ) : mode === 'assistant' ? (() => {
+            const isDone = (id: TunnelStepId) =>
+              doneSteps.includes(id) || (id === 'destination' && Boolean(destination.trim()));
+            const activeTunnelStep: TunnelStepId | null =
+              focusedStep ?? TUNNEL_ORDER.find((id) => !isDone(id)) ?? null;
+            const tripDurationDays = Math.max(1, diffDaysIso(startDate, endDate) + 1);
 
-              {/* Conversation Feed */}
-              <div className="chat-feed">
-                {messages.map((m, idx) => (
-                  <div key={idx} className={`chat-bubble ${m.role}`}>
-                    {m.content}
-                  </div>
-                ))}
-                {interviewBusy && (
-                  <div className="chat-bubble assistant flex-row">
-                    <Loader2 size={14} className="spin text-primary" />
-                    <span className="text-xs text-muted">
-                      {lang === 'fr' ? 'Kora réfléchit…' : 'Kora is thinking…'}
-                    </span>
-                  </div>
-                )}
-                <div ref={chatEndRef} />
-              </div>
+            const stepMeta: Record<TunnelStepId, { num: number; fr: string; en: string }> = {
+              destination: { num: 1, fr: 'Destination', en: 'Destination' },
+              dates: { num: 2, fr: 'Dates', en: 'Dates' },
+              travelers: { num: 3, fr: 'Rythme', en: 'Pace' },
+              bases: { num: 4, fr: 'Logements', en: 'Stays' },
+              budget: { num: 5, fr: 'Budget', en: 'Budget' },
+            };
 
-              {/* Quick clickable reply chips */}
-              {quickReplies.length > 0 && !interviewBusy && (
-                <div className="flex-row flex-wrap">
-                  {quickReplies.map((qr) => (
-                    <button
-                      key={qr}
-                      type="button"
-                      className="chip"
-                      onClick={() => void sendChatMessage(qr)}
-                    >
-                      {qr}
-                    </button>
-                  ))}
+            return (
+              <div className="stack-md">
+                {/* 5-Step Guided Tunnel Progress Strip (click any pill to edit) */}
+                <div className="draft-summary-strip">
+                  {TUNNEL_ORDER.map((id) => {
+                    const done = isDone(id);
+                    const active = activeTunnelStep === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`badge ${active ? 'badge-accent' : done ? 'badge-primary' : 'badge-neutral'}`}
+                        style={{ cursor: 'pointer', border: 'none' }}
+                        onClick={() => setFocusedStep(id)}
+                      >
+                        {done ? '✓' : `${stepMeta[id].num}.`}{' '}
+                        {id === 'destination' && destination
+                          ? destination
+                          : id === 'dates' && done
+                            ? `${tripDurationDays}j · ${startDate.slice(5)}`
+                            : id === 'travelers' && done
+                              ? `${travelersCount}p · ${paceLabel(pace)}`
+                              : id === 'budget' && Number(totalBudget) > 0
+                                ? `${totalBudget} €`
+                                : lang === 'fr' ? stepMeta[id].fr : stepMeta[id].en}
+                      </button>
+                    );
+                  })}
                 </div>
-              )}
+
+                {/* Guided Current Missing-Step Choice Card */}
+                {activeTunnelStep === 'destination' && (
+                  <div className="slot-item stack-sm" style={{ borderColor: 'var(--primary)' }}>
+                    <div className="flex-between flex-wrap" style={{ gap: 6 }}>
+                      <strong className="text-sm">
+                        {lang === 'fr' ? '1/5 · Il manque ta destination — où veux-tu partir ?' : '1/5 · Missing destination — where do you want to go?'}
+                      </strong>
+                    </div>
+                    <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+                      {(lang === 'fr'
+                        ? [
+                            { label: 'Crète (Grèce)', dest: 'Crète', country: 'Grèce' },
+                            { label: 'Corse (France)', dest: 'Corse', country: 'France' },
+                            { label: 'Écosse', dest: 'Écosse', country: 'Royaume-Uni' },
+                            { label: 'Portugal (Algarve)', dest: 'Algarve', country: 'Portugal' },
+                            { label: 'Japon (Kyoto & Alpes)', dest: 'Kyoto', country: 'Japon' },
+                          ]
+                        : [
+                            { label: 'Crete (Greece)', dest: 'Crete', country: 'Greece' },
+                            { label: 'Corsica (France)', dest: 'Corsica', country: 'France' },
+                            { label: 'Scotland', dest: 'Scotland', country: 'UK' },
+                            { label: 'Portugal (Algarve)', dest: 'Algarve', country: 'Portugal' },
+                            { label: 'Japan (Kyoto)', dest: 'Kyoto', country: 'Japan' },
+                          ]
+                      ).map((opt) => (
+                        <button
+                          key={opt.dest}
+                          type="button"
+                          className="chip"
+                          onClick={() => {
+                            setDestination(opt.dest);
+                            setCountry(opt.country);
+                            if (!title.trim()) setTitle(lang === 'fr' ? `Escapade · ${opt.dest}` : `${opt.dest} Trip`);
+                            setReadyToGenerate(true);
+                            markStepDone('destination');
+                          }}
+                        >
+                          📍 {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="text-xs text-muted">
+                      {lang === 'fr'
+                        ? 'Ou dicte / écris n’importe quel autre pays ci-dessous (tu peux aussi tout dire d’un coup !).'
+                        : 'Or speak / type any other destination below (you can also say everything at once!).'}
+                    </div>
+                  </div>
+                )}
+
+                {activeTunnelStep === 'dates' && (
+                  <div className="slot-item stack-sm" style={{ borderColor: 'var(--primary)' }}>
+                    <div className="flex-between flex-wrap" style={{ gap: 6 }}>
+                      <strong className="text-sm">
+                        {lang === 'fr' ? '2/5 · Dates & durée du séjour' : '2/5 · Trip dates & duration'}
+                      </strong>
+                      <span className="badge badge-primary">
+                        {tripDurationDays} {lang === 'fr' ? (tripDurationDays > 1 ? 'jours' : 'jour') : (tripDurationDays > 1 ? 'days' : 'day')}
+                      </span>
+                    </div>
+                    <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+                      {[
+                        { days: 3, fr: 'Week-end (3 j)', en: 'Weekend (3d)' },
+                        { days: 5, fr: '5 jours', en: '5 days' },
+                        { days: 7, fr: '1 semaine (7 j)', en: '1 week (7d)' },
+                        { days: 10, fr: '10 jours', en: '10 days' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.days}
+                          type="button"
+                          className={`chip ${tripDurationDays === opt.days ? 'active' : ''}`}
+                          onClick={() => setEndDate(addDaysIso(startDate, opt.days - 1))}
+                        >
+                          {lang === 'fr' ? opt.fr : opt.en}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="form-grid form-grid-2">
+                      <div className="field">
+                        <label className="field-label">{t('startDate')}</label>
+                        <input
+                          type="date"
+                          className="input"
+                          value={startDate}
+                          onChange={(e) => handleStartDateChange(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label className="field-label">{t('endDate')}</label>
+                        <input
+                          type="date"
+                          className="input"
+                          min={startDate}
+                          value={endDate}
+                          onChange={(e) => handleEndDateChange(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                    <div className="flex-between flex-wrap" style={{ gap: 8 }}>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => markStepDone('dates')}>
+                        {lang === 'fr' ? 'Pas encore décidé (Passer)' : 'Not sure yet (Skip)'}
+                      </button>
+                      <button type="button" className="btn btn-primary btn-sm" onClick={() => markStepDone('dates')}>
+                        {lang === 'fr' ? 'Valider ces dates →' : 'Confirm dates →'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {activeTunnelStep === 'travelers' && (
+                  <div className="slot-item stack-sm" style={{ borderColor: 'var(--primary)' }}>
+                    <strong className="text-sm">
+                      {lang === 'fr' ? '3/5 · À combien et à quel rythme ?' : '3/5 · Travelers & pace'}
+                    </strong>
+                    <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+                      {[
+                        { n: 1, fr: 'Solo (1)', en: 'Solo (1)' },
+                        { n: 2, fr: 'À deux (2)', en: 'Couple (2)' },
+                        { n: 4, fr: 'Groupe (4)', en: 'Group (4)' },
+                        { n: 6, fr: 'Famille (6)', en: 'Family (6)' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.n}
+                          type="button"
+                          className={`chip ${travelersCount === opt.n ? 'active' : ''}`}
+                          onClick={() => setTravelersCount(opt.n)}
+                        >
+                          👥 {lang === 'fr' ? opt.fr : opt.en}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+                      {(
+                        [
+                          ['mixed', lang === 'fr' ? 'Mix tranquille & intense (Recommandé)' : 'Relaxed + active mix (Recommended)'],
+                          ['relaxed', lang === 'fr' ? 'Plutôt tranquille' : 'Relaxed'],
+                          ['active', lang === 'fr' ? 'Intense / maximum de visites' : 'Active / packed'],
+                        ] as const
+                      ).map(([val, label]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          className={`chip ${pace === val ? 'active' : ''}`}
+                          onClick={() => setPace(val)}
+                        >
+                          ⚡ {label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex-between flex-wrap" style={{ gap: 8 }}>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => markStepDone('travelers')}>
+                        {lang === 'fr' ? 'Passer' : 'Skip'}
+                      </button>
+                      <button type="button" className="btn btn-primary btn-sm" onClick={() => markStepDone('travelers')}>
+                        {lang === 'fr' ? 'Continuer →' : 'Continue →'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {activeTunnelStep === 'bases' && (
+                  <div className="slot-item stack-sm" style={{ borderColor: 'var(--primary)' }}>
+                    <strong className="text-sm">
+                      {lang === 'fr' ? '4/5 · Logements (bases) & transport' : '4/5 · Stays (bases) & transport'}
+                    </strong>
+                    <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+                      <button
+                        type="button"
+                        className={`chip ${letAiChooseBases ? 'active' : ''}`}
+                        onClick={() => {
+                          setLetAiChooseBases(true);
+                          markStepDone('bases');
+                        }}
+                      >
+                        ✨ {lang === 'fr' ? 'Laisser l’IA choisir les meilleures bases (Recommandé)' : 'Let AI pick optimal bases (Recommended)'}
+                      </button>
+                      <button
+                        type="button"
+                        className="chip"
+                        onClick={() => {
+                          setLetAiChooseBases(false);
+                          if (bases.length === 0) {
+                            setBases([{ id: uid('base'), name: '', areaLabel: destination, checkIn: startDate, checkOut: endDate }]);
+                          }
+                          setStep(2);
+                          setMode('form');
+                        }}
+                      >
+                        🏡 {lang === 'fr' ? 'J’ai déjà mes logements' : 'I already booked stays'}
+                      </button>
+                    </div>
+                    <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+                      {(
+                        [
+                          ['car', 'transportCar'],
+                          ['transit', 'transportTransit'],
+                          ['mixed', 'transportMixed'],
+                          ['walking', 'transportWalking'],
+                        ] as const
+                      ).map(([m, key]) => (
+                        <button
+                          key={m}
+                          type="button"
+                          className={`chip ${transportMode === m ? 'active' : ''}`}
+                          onClick={() => setTransportMode(m)}
+                        >
+                          {t(key)}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex-between flex-wrap" style={{ gap: 8 }}>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => markStepDone('bases')}>
+                        {lang === 'fr' ? 'Pas encore décidé (Passer)' : 'Not sure yet (Skip)'}
+                      </button>
+                      <button type="button" className="btn btn-primary btn-sm" onClick={() => markStepDone('bases')}>
+                        {lang === 'fr' ? 'Continuer →' : 'Continue →'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {activeTunnelStep === 'budget' && (
+                  <div className="slot-item stack-sm" style={{ borderColor: 'var(--primary)' }}>
+                    <strong className="text-sm">
+                      {lang === 'fr' ? '5/5 · Budget repas & budget global (pour tous)' : '5/5 · Food & overall budget (everyone)'}
+                    </strong>
+                    <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+                      {(
+                        [
+                          ['budget', lang === 'fr' ? '€ Économique' : '€ Budget'],
+                          ['moderate', lang === 'fr' ? '€€ Modéré / local (Recommandé)' : '€€ Local / moderate (Recommended)'],
+                          ['gourmet', lang === 'fr' ? '€€€ Gastronomique' : '€€€ Gourmet'],
+                        ] as const
+                      ).map(([val, label]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          className={`chip ${foodBudget === val ? 'active' : ''}`}
+                          onClick={() => setFoodBudget(val)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex-row flex-wrap" style={{ gap: 6, alignItems: 'center' }}>
+                      {['800', '1500', '2500', '4000'].map((amt) => (
+                        <button
+                          key={amt}
+                          type="button"
+                          className={`chip ${totalBudget === amt ? 'active' : ''}`}
+                          onClick={() => setTotalBudget(amt)}
+                        >
+                          ~{amt} €
+                        </button>
+                      ))}
+                      <input
+                        type="number"
+                        min={0}
+                        step={50}
+                        className="input"
+                        style={{ width: 110, padding: '5px 10px' }}
+                        placeholder={lang === 'fr' ? 'Autre (€)' : 'Other (€)'}
+                        value={totalBudget}
+                        onChange={(e) => setTotalBudget(e.target.value)}
+                      />
+                    </div>
+                    <div className="flex-between flex-wrap" style={{ gap: 8 }}>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => markStepDone('budget')}>
+                        {lang === 'fr' ? 'Je ne veux pas répondre (Passer)' : 'Prefer not to say (Skip)'}
+                      </button>
+                      <button type="button" className="btn btn-primary btn-sm" onClick={() => markStepDone('budget')}>
+                        {lang === 'fr' ? 'Terminer →' : 'Done →'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {activeTunnelStep === null && (
+                  <div className="callout callout-primary flex-between flex-wrap" style={{ gap: 10 }}>
+                    <div className="stack-xs">
+                      <strong className="text-sm">
+                        {lang === 'fr' ? '✅ Tous les éléments sont prêts !' : '✅ Everything is ready!'}
+                      </strong>
+                      <span className="text-xs text-secondary">
+                        {lang === 'fr'
+                          ? 'Clique sur Générer ci-dessous, ou ajoute une envie précise au micro / par écrit.'
+                          : 'Click Generate below, or add any extra wish by voice or text.'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Compact Conversation Feed (shows voice/text exchanges) */}
+                {messages.length > 1 && (
+                  <div className="chat-feed" style={{ maxHeight: 170 }}>
+                    {messages.slice(1).map((m, idx) => (
+                      <div key={idx} className={`chat-bubble ${m.role}`}>
+                        {m.content}
+                      </div>
+                    ))}
+                    {interviewBusy && (
+                      <div className="chat-bubble assistant flex-row">
+                        <Loader2 size={14} className="spin text-primary" />
+                        <span className="text-xs text-muted">
+                          {lang === 'fr' ? 'Kora réfléchit…' : 'Kora is thinking…'}
+                        </span>
+                      </div>
+                    )}
+                    <div ref={chatEndRef} />
+                  </div>
+                )}
+
+                {/* Quick clickable AI reply chips when chatting */}
+                {quickReplies.length > 0 && !interviewBusy && (
+                  <div className="flex-row flex-wrap">
+                    {quickReplies.map((qr) => (
+                      <button
+                        key={qr}
+                        type="button"
+                        className="chip"
+                        onClick={() => void sendChatMessage(qr)}
+                      >
+                        {qr}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
               {/* Live voice indicator */}
               {listening && (
@@ -791,7 +1114,8 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
                 </button>
               </form>
             </div>
-          ) : (
+            );
+          })() : (
             /* Classic 3-Step Form Mode */
             <>
               <div className="wizard-steps">
@@ -980,11 +1304,13 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
                                 onChange={(e) => {
                                   const v = e.target.value;
                                   setBases((prev) =>
-                                    prev.map((x) =>
-                                      x.id === b.id
-                                        ? { ...x, checkIn: v, checkOut: x.checkOut < v ? v : x.checkOut }
-                                        : x,
-                                    ),
+                                    prev.map((x) => {
+                                      if (x.id !== b.id) return x;
+                                      const dur = Math.max(0, diffDaysIso(x.checkIn, x.checkOut));
+                                      const shiftedOut = v ? addDaysIso(v, dur) : x.checkOut;
+                                      const clampedOut = endDate && shiftedOut > endDate ? endDate : shiftedOut;
+                                      return { ...x, checkIn: v, checkOut: clampedOut < v ? v : clampedOut };
+                                    }),
                                   );
                                 }}
                               />

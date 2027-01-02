@@ -23,6 +23,7 @@ import {
 import type { ActivitySlot, AISettings, BaseAccommodation, Trip, TripDay } from '../types/trip';
 import { uid } from '../types/trip';
 import { fetchTripWeather } from '../services/weather';
+import { computeDateRangeLabel } from '../services/discoveryPlanner';
 import { estimateSegmentMinutes, formatDurationMinutes, mapsCoordsUrl, mapsSearchUrl, searchPlaces } from '../services/geocoding';
 import { useI18n } from '../i18n/useI18n';
 import { DayCard } from './DayCard';
@@ -52,6 +53,32 @@ interface TripViewProps {
 }
 
 const DEFAULT_BASE_COLORS = ['#e06236', '#14665c', '#2b6cb0', '#b7791f', '#805ad5'];
+
+function diffDaysIso(fromIso: string, toIso: string): number {
+  const a = new Date(`${fromIso}T12:00:00Z`).getTime();
+  const b = new Date(`${toIso}T12:00:00Z`).getTime();
+  if (Number.isNaN(a) || Number.isNaN(b)) return 0;
+  return Math.round((b - a) / 86400000);
+}
+
+function addDaysIso(iso: string, delta: number): string {
+  const d = new Date(`${iso}T12:00:00Z`);
+  if (Number.isNaN(d.getTime())) return iso;
+  d.setUTCDate(d.getUTCDate() + delta);
+  return d.toISOString().slice(0, 10);
+}
+
+function formatDayLabels(iso: string, lang: 'fr' | 'en'): { shortLabel: string; fullLabel: string } {
+  const dObj = new Date(`${iso}T12:00:00Z`);
+  if (Number.isNaN(dObj.getTime())) return { shortLabel: iso, fullLabel: iso };
+  const locale = lang === 'fr' ? 'fr-FR' : 'en-US';
+  const wdShort = new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(dObj).replace('.', '');
+  const fullRaw = new Intl.DateTimeFormat(locale, { weekday: 'long', day: 'numeric', month: 'long' }).format(dObj);
+  return {
+    shortLabel: `${wdShort.charAt(0).toUpperCase()}${wdShort.slice(1)}. ${dObj.getUTCDate()}`,
+    fullLabel: `${fullRaw.charAt(0).toUpperCase()}${fullRaw.slice(1)}`,
+  };
+}
 
 export function TripView({
   trip,
@@ -83,15 +110,76 @@ export function TripView({
   const [editingBaseId, setEditingBaseId] = useState<string | null>(null);
   const [baseDraft, setBaseDraft] = useState<BaseAccommodation | null>(null);
   const [savingBase, setSavingBase] = useState(false);
+  const [reschedulingDates, setReschedulingDates] = useState(false);
+  const [newStartDraft, setNewStartDraft] = useState(trip.startDate);
 
   const visibleDays = baseFilter === 'all' ? trip.days : trip.days.filter((d) => d.baseId === baseFilter);
   const safeLiveIdx = Math.min(Math.max(0, liveDayIdx), Math.max(0, trip.days.length - 1));
   const liveDay = trip.days[safeLiveIdx];
 
+  const applyTripDateShift = (sourceTrip: Trip, deltaDays: number): Trip => {
+    if (deltaDays === 0) return sourceTrip;
+    const nextStart = addDaysIso(sourceTrip.startDate, deltaDays);
+    const nextEnd = addDaysIso(sourceTrip.endDate, deltaDays);
+    const nextBases = sourceTrip.bases.map((b) => ({
+      ...b,
+      checkIn: addDaysIso(b.checkIn, deltaDays),
+      checkOut: addDaysIso(b.checkOut, deltaDays),
+    }));
+    const nextDays = sourceTrip.days.map((d) => {
+      const shiftedDate = addDaysIso(d.date, deltaDays);
+      const { shortLabel, fullLabel } = formatDayLabels(shiftedDate, lang);
+      return { ...d, date: shiftedDate, shortLabel, fullLabel };
+    });
+    const baseById = new Map(nextBases.map((b) => [b.id, b]));
+    const nextMapPoints = sourceTrip.mapPoints.map((pt) => {
+      const matchingBase = pt.type === 'base' ? baseById.get(pt.id) : undefined;
+      return matchingBase
+        ? { ...pt, description: `${matchingBase.areaLabel} (${matchingBase.checkIn} → ${matchingBase.checkOut})` }
+        : pt;
+    });
+    return {
+      ...sourceTrip,
+      startDate: nextStart,
+      endDate: nextEnd,
+      dateRangeLabel: computeDateRangeLabel(nextStart, nextEnd, lang),
+      bases: nextBases,
+      days: nextDays,
+      mapPoints: nextMapPoints,
+      updatedAt: new Date().toISOString(),
+    };
+  };
+
+  const handleConfirmReschedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newStartDraft) return;
+    const delta = diffDaysIso(trip.startDate, newStartDraft);
+    if (delta === 0) {
+      setReschedulingDates(false);
+      return;
+    }
+    const shifted = applyTripDateShift(trip, delta);
+    onUpdateTrip(shifted);
+    setReschedulingDates(false);
+    onToast(
+      lang === 'fr'
+        ? `Tout le voyage a été décalé (${shifted.startDate} → ${shifted.endDate})`
+        : `Entire trip shifted (${shifted.startDate} → ${shifted.endDate})`,
+    );
+    // Refresh weather in background for the new dates
+    try {
+      const withWeather = await fetchTripWeather(shifted.bases, shifted.days, lang);
+      onUpdateTrip({ ...shifted, days: withWeather, updatedAt: new Date().toISOString() });
+    } catch {
+      // ignore offline weather failure
+    }
+  };
+
   const handleSaveBase = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!baseDraft || !baseDraft.name.trim()) return;
-    const oldBase = trip.bases.find((b) => b.id === baseDraft.id);
+    const baseIdx = trip.bases.findIndex((b) => b.id === baseDraft.id);
+    const oldBase = trip.bases[baseIdx];
     setSavingBase(true);
     try {
       let lat = baseDraft.lat;
@@ -123,36 +211,71 @@ export function TripView({
         lng,
       };
 
-      const nextBases = trip.bases.map((b) => (b.id === updatedBase.id ? updatedBase : b));
-      const nextDays = trip.days.map((d) =>
-        d.baseId === updatedBase.id ? { ...d, baseName: updatedBase.name } : d,
-      );
-      const nextMapPoints = trip.mapPoints.map((pt) =>
-        pt.type === 'base' && (pt.id === updatedBase.id || (oldBase && pt.name.includes(oldBase.name)))
-          ? {
-              ...pt,
-              name: `Base: ${updatedBase.name}`,
-              lat: updatedBase.lat,
-              lng: updatedBase.lng,
-              mapsQuery: updatedBase.mapsQuery,
-              description: `${updatedBase.areaLabel} (${updatedBase.checkIn} → ${updatedBase.checkOut})`,
-            }
-          : pt,
-      );
+      const startDelta = baseIdx === 0 && oldBase ? diffDaysIso(oldBase.checkIn, updatedBase.checkIn) : 0;
 
-      onUpdateTrip({
+      let nextTrip: Trip = {
         ...trip,
-        bases: nextBases,
-        days: nextDays,
-        mapPoints: nextMapPoints,
+        bases: trip.bases.map((b) => (b.id === updatedBase.id ? updatedBase : b)),
+        days: trip.days.map((d) =>
+          d.baseId === updatedBase.id ? { ...d, baseName: updatedBase.name } : d,
+        ),
+        mapPoints: trip.mapPoints.map((pt) =>
+          pt.type === 'base' && (pt.id === updatedBase.id || (oldBase && pt.name.includes(oldBase.name)))
+            ? {
+                ...pt,
+                name: `Base: ${updatedBase.name}`,
+                lat: updatedBase.lat,
+                lng: updatedBase.lng,
+                mapsQuery: updatedBase.mapsQuery,
+                description: `${updatedBase.areaLabel} (${updatedBase.checkIn} → ${updatedBase.checkOut})`,
+              }
+            : pt,
+        ),
         updatedAt: new Date().toISOString(),
-      });
+      };
+
+      // If the user shifted the very first base's check-in date, cascade the shift across the rest of the trip!
+      if (startDelta !== 0) {
+        const shiftedAll = applyTripDateShift(trip, startDelta);
+        nextTrip = {
+          ...shiftedAll,
+          bases: shiftedAll.bases.map((b, i) => (i === 0 ? updatedBase : b)),
+          days: shiftedAll.days.map((d) =>
+            d.baseId === updatedBase.id ? { ...d, baseName: updatedBase.name } : d,
+          ),
+          mapPoints: nextTrip.mapPoints.map((pt) => {
+            const match = shiftedAll.bases.find((b) => b.id === pt.id);
+            if (pt.type === 'base' && match) {
+              const target = match.id === updatedBase.id ? updatedBase : match;
+              return {
+                ...pt,
+                name: `Base: ${target.name}`,
+                lat: target.lat,
+                lng: target.lng,
+                mapsQuery: target.mapsQuery,
+                description: `${target.areaLabel} (${target.checkIn} → ${target.checkOut})`,
+              };
+            }
+            return pt;
+          }),
+        };
+      }
+
+      onUpdateTrip(nextTrip);
       if (updatedBase.bookingRef || updatedBase.privateAddress) {
         setRevealPrivate(true);
       }
       setEditingBaseId(null);
       setBaseDraft(null);
-      onToast(lang === 'fr' ? 'Logement mis à jour' : 'Stay updated');
+      onToast(
+        startDelta !== 0
+          ? lang === 'fr'
+            ? `Logement et dates de tout le voyage mis à jour (${nextTrip.startDate} → ${nextTrip.endDate})`
+            : `Stay & all trip dates updated (${nextTrip.startDate} → ${nextTrip.endDate})`
+          : lang === 'fr'
+            ? 'Logement mis à jour'
+            : 'Stay updated',
+      );
     } finally {
       setSavingBase(false);
     }
@@ -336,7 +459,22 @@ export function TripView({
 
           <div className="trip-hero-content">
             <div className="flex-row flex-wrap">
-              <span className="hero-tag">{trip.dateRangeLabel}</span>
+              {!isSharedPreview ? (
+                <button
+                  type="button"
+                  className="hero-tag"
+                  style={{ cursor: 'pointer', border: '1px solid rgba(255,255,255,0.28)' }}
+                  title={lang === 'fr' ? 'Cliquer pour décaler les dates de tout le voyage' : 'Click to shift all trip dates'}
+                  onClick={() => {
+                    setNewStartDraft(trip.startDate);
+                    setReschedulingDates((v) => !v);
+                  }}
+                >
+                  📅 {trip.dateRangeLabel} ✎
+                </button>
+              ) : (
+                <span className="hero-tag">{trip.dateRangeLabel}</span>
+              )}
               {!trip.dateRangeLabel.toLowerCase().includes(`${trip.days.length} `) && (
                 <span className="hero-tag">
                   {lang === 'fr'
@@ -353,6 +491,45 @@ export function TripView({
             <p className="trip-hero-sub">{trip.subtitle}</p>
           </div>
         </div>
+
+        {/* Inline Full-Trip Date Reschedule Bar */}
+        {reschedulingDates && !isSharedPreview && (
+          <form
+            className="flex-between flex-wrap no-print"
+            style={{
+              padding: '12px 18px',
+              background: 'var(--primary-soft)',
+              borderBottom: '1px solid var(--border)',
+              gap: 10,
+            }}
+            onSubmit={(e) => void handleConfirmReschedule(e)}
+          >
+            <div className="flex-row flex-wrap" style={{ gap: 8 }}>
+              <label className="text-xs font-bold text-primary" htmlFor="trip-reschedule-start">
+                {lang === 'fr'
+                  ? 'Nouvelle date de départ (décale tous les jours & logements) :'
+                  : 'New start date (shifts all days & stays):'}
+              </label>
+              <input
+                id="trip-reschedule-start"
+                type="date"
+                className="input"
+                style={{ width: 'auto', padding: '5px 10px' }}
+                value={newStartDraft}
+                onChange={(e) => setNewStartDraft(e.target.value)}
+                required
+              />
+            </div>
+            <div className="flex-row" style={{ gap: 6 }}>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setReschedulingDates(false)}>
+                {t('cancel')}
+              </button>
+              <button type="submit" className="btn btn-primary btn-sm">
+                {lang === 'fr' ? 'Décaler le voyage' : 'Shift trip'}
+              </button>
+            </div>
+          </form>
+        )}
 
         {/* Multi-base Strip */}
         {trip.bases.length > 0 && (
@@ -385,7 +562,12 @@ export function TripView({
                         type="date"
                         className="input"
                         value={baseDraft.checkIn}
-                        onChange={(e) => setBaseDraft({ ...baseDraft, checkIn: e.target.value })}
+                        onChange={(e) => {
+                          const nextIn = e.target.value;
+                          const prevLen = Math.max(0, diffDaysIso(baseDraft.checkIn, baseDraft.checkOut));
+                          const nextOut = nextIn ? addDaysIso(nextIn, prevLen) : baseDraft.checkOut;
+                          setBaseDraft({ ...baseDraft, checkIn: nextIn, checkOut: nextOut });
+                        }}
                       />
                       <input
                         type="date"
