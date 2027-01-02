@@ -13,10 +13,14 @@ export interface BudgetAssessment {
   travelersCount: number;
   estimatedMinTotal: number;
   excludesFlights?: boolean;
+  departureCity?: string;
+  outboundTransportMode?: string;
+  outboundTransportPerPerson?: number;
   lodgingPerNight?: number;
   foodPerPersonDay?: number;
   localTransportTotal?: number;
   activitiesTotal?: number;
+  miscTotal?: number;
   breakdown: string;
   advice: string;
   alternatives?: string[];
@@ -195,6 +199,7 @@ export interface Trip {
   title: string;
   destination: string;
   country: string;
+  departureCity?: string;
   subtitle: string;
   dateRangeLabel: string;
   startDate: string;
@@ -241,6 +246,7 @@ export interface WizardBaseInput {
 export interface WizardInput {
   destination: string;
   country: string;
+  departureCity?: string;
   title: string;
   startDate: string;
   endDate: string;

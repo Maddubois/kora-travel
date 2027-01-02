@@ -181,25 +181,65 @@ export function analyzeTripCoherence(trip: Trip, lang: 'fr' | 'en' = 'fr'): Cohe
     }
   }
 
-  // 3. Budget transport disproportion check
+  // 3. Budget completeness & shortfall checks
   const ba = trip.budgetAssessment;
-  if (ba && ba.estimatedMinTotal > 0 && ba.localTransportTotal && ba.localTransportTotal > ba.estimatedMinTotal * 0.45) {
-    issues.push({
-      id: 'budget-transport-high',
-      severity: 'info',
-      title:
-        lang === 'fr'
-          ? `Budget transport sur place élevé (${ba.localTransportTotal} €)`
-          : `High local transport estimate (€${ba.localTransportTotal})`,
-      detail:
-        lang === 'fr'
-          ? `Il représente plus de 45 % du budget sur place — vérifie la location/essence dans le simulateur.`
-          : `Exceeds 45% of on-site total — double check rental/fuel in the budget simulator.`,
-      aiFixPrompt:
-        lang === 'fr'
-          ? `Recalcule le budget sur place (hors vols) de façon réaliste, notamment l’essence selon le kilométrage réel.`
-          : `Recalculate realistic on-site budget (excluding flights), especially fuel based on actual driving distance.`,
-    });
+  if (ba) {
+    if (ba.excludesFlights === true && !(ba.outboundTransportPerPerson && ba.outboundTransportPerPerson > 0)) {
+      const dep = ba.departureCity || trip.departureCity || (lang === 'fr' ? 'Paris, France' : 'London, UK');
+      issues.push({
+        id: 'budget-missing-outbound',
+        severity: 'warning',
+        title:
+          lang === 'fr'
+            ? `Budget estimé sans transport depuis chez vous`
+            : `Budget estimated without round-trip transport from home`,
+        detail:
+          lang === 'fr'
+            ? `Les vols / trains A/R depuis ${dep} ne sont pas inclus dans les ${ba.estimatedMinTotal} € estimés.`
+            : `Round-trip flights/train from ${dep} are missing from the €${ba.estimatedMinTotal} estimate.`,
+        aiFixPrompt:
+          lang === 'fr'
+            ? `Recalcule le budget complet de A à Z en incluant le transport aller-retour depuis ${dep} (vols/train + bagages), les logements, repas, transports sur place, activités et transferts/eSIM.`
+            : `Recalculate the complete A-to-Z budget including round-trip transport from ${dep}, lodging, meals, local transport, activities, and extras.`,
+      });
+    } else if (trip.totalBudget && trip.totalBudget > 0 && ba.estimatedMinTotal > trip.totalBudget) {
+      const deficit = ba.estimatedMinTotal - trip.totalBudget;
+      issues.push({
+        id: 'budget-shortfall',
+        severity: 'warning',
+        title:
+          lang === 'fr'
+            ? `Budget total dépassé d’environ ${deficit} €`
+            : `All-in budget exceeded by about €${deficit}`,
+        detail:
+          lang === 'fr'
+            ? `Estimé tout compris : ${ba.estimatedMinTotal} € contre ${trip.totalBudget} € visés. Réduis la durée ou ajuste les prestations.`
+            : `Estimated all-in: €${ba.estimatedMinTotal} vs €${trip.totalBudget} target. Shorten duration or adjust stays/meals.`,
+        aiFixPrompt:
+          lang === 'fr'
+            ? `Adapte le voyage et propose des arbitrages réalistes (hébergements, repas, transports ou durée) pour se rapprocher d’un budget complet de ${trip.totalBudget} € tout compris.`
+            : `Adjust the itinerary and suggest realistic trade-offs (stays, meals, transit, or duration) to get closer to an all-in budget of €${trip.totalBudget}.`,
+      });
+    }
+
+    if (ba.estimatedMinTotal > 0 && ba.localTransportTotal && ba.localTransportTotal > ba.estimatedMinTotal * 0.45) {
+      issues.push({
+        id: 'budget-transport-high',
+        severity: 'info',
+        title:
+          lang === 'fr'
+            ? `Budget transports sur place élevé (${ba.localTransportTotal} €)`
+            : `High local transport estimate (€${ba.localTransportTotal})`,
+        detail:
+          lang === 'fr'
+            ? `Il représente plus de 45 % du budget total — vérifie la location/trains/essence dans le simulateur.`
+            : `Exceeds 45% of total budget — double check rental/trains/fuel in the budget simulator.`,
+        aiFixPrompt:
+          lang === 'fr'
+            ? `Recalcule le budget complet A à Z de façon réaliste, notamment les transports sur place selon les trajets réels.`
+            : `Recalculate the complete A-to-Z budget realistically, especially local transport based on actual distances.`,
+      });
+    }
   }
 
   return issues.slice(0, 6);

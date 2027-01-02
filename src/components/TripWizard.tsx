@@ -100,6 +100,7 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
   // Shared trip draft state (synced between Assistant and Form)
   const [destination, setDestination] = useState('');
   const [country, setCountry] = useState('');
+  const [departureCity, setDepartureCity] = useState('');
   const [title, setTitle] = useState('');
   const [startDate, setStartDate] = useState(initialDates.start);
   const [endDate, setEndDate] = useState(initialDates.end);
@@ -340,6 +341,7 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
         {
           destination,
           country,
+          departureCity: departureCity.trim() || undefined,
           title,
           startDate,
           endDate,
@@ -365,6 +367,7 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
         completedFromTurn.push('destination');
       }
       if (ex.country) setCountry(ex.country);
+      if (ex.departureCity) setDepartureCity(ex.departureCity);
       if (ex.title) setTitle(ex.title);
       if (isValidIsoDate(ex.startDate)) {
         const prevDur = Math.max(0, diffDaysIso(startDate, endDate));
@@ -509,6 +512,7 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
     return {
       destination: destination.trim(),
       country: country.trim(),
+      departureCity: departureCity.trim() || undefined,
       title: title.trim() || destination.trim(),
       startDate,
       endDate: safeEnd,
@@ -940,8 +944,38 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
                 {activeTunnelStep === 'budget' && (
                   <div className="slot-item stack-sm" style={{ borderColor: 'var(--primary)' }}>
                     <strong className="text-sm">
-                      {lang === 'fr' ? '5/5 · Budget repas & budget global (pour tous)' : '5/5 · Food & overall budget (everyone)'}
+                      {lang === 'fr'
+                        ? '5/5 · Ville de départ & budget total A à Z (tout compris)'
+                        : '5/5 · Departure city & all-in A-to-Z budget'}
                     </strong>
+                    <div className="stack-xs">
+                      <span className="text-xs text-muted">
+                        {lang === 'fr' ? 'Départ depuis chez vous (pour estimer vols / train / route A/R) :' : 'Departing from (for round-trip flight/train/car estimate):'}
+                      </span>
+                      <div className="flex-row flex-wrap" style={{ gap: 6, alignItems: 'center' }}>
+                        {(lang === 'fr'
+                          ? ['Paris', 'Lyon', 'Marseille', 'Bruxelles', 'Genève']
+                          : ['London', 'Paris', 'New York', 'Brussels']
+                        ).map((city) => (
+                          <button
+                            key={city}
+                            type="button"
+                            className={`chip ${departureCity.toLowerCase().startsWith(city.toLowerCase()) ? 'active' : ''}`}
+                            onClick={() => setDepartureCity(city)}
+                          >
+                            ✈️ {city}
+                          </button>
+                        ))}
+                        <input
+                          type="text"
+                          className="input"
+                          style={{ width: 130, padding: '5px 10px' }}
+                          placeholder={lang === 'fr' ? 'Autre ville…' : 'Other city…'}
+                          value={departureCity}
+                          onChange={(e) => setDepartureCity(e.target.value)}
+                        />
+                      </div>
+                    </div>
                     <div className="flex-row flex-wrap" style={{ gap: 6 }}>
                       {(
                         [
@@ -960,27 +994,34 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
                         </button>
                       ))}
                     </div>
-                    <div className="flex-row flex-wrap" style={{ gap: 6, alignItems: 'center' }}>
-                      {['800', '1500', '2500', '4000'].map((amt) => (
-                        <button
-                          key={amt}
-                          type="button"
-                          className={`chip ${totalBudget === amt ? 'active' : ''}`}
-                          onClick={() => setTotalBudget(amt)}
-                        >
-                          ~{amt} €
-                        </button>
-                      ))}
-                      <input
-                        type="number"
-                        min={0}
-                        step={50}
-                        className="input"
-                        style={{ width: 110, padding: '5px 10px' }}
-                        placeholder={lang === 'fr' ? 'Autre (€)' : 'Other (€)'}
-                        value={totalBudget}
-                        onChange={(e) => setTotalBudget(e.target.value)}
-                      />
+                    <div className="stack-xs">
+                      <span className="text-xs text-muted">
+                        {lang === 'fr'
+                          ? 'Budget global visé pour tout le groupe (vols/train + hôtels + repas + sur place) :'
+                          : 'Target all-in budget for everyone (flights/train + stays + food + on-site):'}
+                      </span>
+                      <div className="flex-row flex-wrap" style={{ gap: 6, alignItems: 'center' }}>
+                        {['1500', '3000', '5000', '8000'].map((amt) => (
+                          <button
+                            key={amt}
+                            type="button"
+                            className={`chip ${totalBudget === amt ? 'active' : ''}`}
+                            onClick={() => setTotalBudget(amt)}
+                          >
+                            ~{amt} €
+                          </button>
+                        ))}
+                        <input
+                          type="number"
+                          min={0}
+                          step={50}
+                          className="input"
+                          style={{ width: 115, padding: '5px 10px' }}
+                          placeholder={lang === 'fr' ? 'Autre (€)' : 'Other (€)'}
+                          value={totalBudget}
+                          onChange={(e) => setTotalBudget(e.target.value)}
+                        />
+                      </div>
                     </div>
                     <div className="flex-between flex-wrap" style={{ gap: 8 }}>
                       <button type="button" className="btn btn-ghost btn-sm" onClick={() => markStepDone('budget')}>
@@ -1158,15 +1199,29 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
                     )}
                   </div>
 
-                  <div className="field">
-                    <label className="field-label" htmlFor="wizard-title-input">{t('tripTitleLabel')}</label>
-                    <input
-                      id="wizard-title-input"
-                      className="input"
-                      value={title}
-                      onChange={(e) => setTitle(e.target.value)}
-                      placeholder={t('tripTitlePlaceholder')}
-                    />
+                  <div className="form-grid form-grid-2">
+                    <div className="field">
+                      <label className="field-label" htmlFor="wizard-title-input">{t('tripTitleLabel')}</label>
+                      <input
+                        id="wizard-title-input"
+                        className="input"
+                        value={title}
+                        onChange={(e) => setTitle(e.target.value)}
+                        placeholder={t('tripTitlePlaceholder')}
+                      />
+                    </div>
+                    <div className="field">
+                      <label className="field-label" htmlFor="wizard-departure-input">
+                        {lang === 'fr' ? 'Ville de départ (vols / train A/R)' : 'Departure city (round-trip)'}
+                      </label>
+                      <input
+                        id="wizard-departure-input"
+                        className="input"
+                        value={departureCity}
+                        onChange={(e) => setDepartureCity(e.target.value)}
+                        placeholder={lang === 'fr' ? 'Ex : Paris, Lyon, Bruxelles…' : 'E.g. London, Paris, New York…'}
+                      />
+                    </div>
                   </div>
 
                   <div className="form-grid form-grid-2">
