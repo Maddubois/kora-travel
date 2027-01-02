@@ -192,6 +192,7 @@ export interface TripExpense {
   label: string;
   category: ExpenseCategory;
   date: string; // YYYY-MM-DD
+  paidBy?: string;
 }
 
 export interface Trip {
