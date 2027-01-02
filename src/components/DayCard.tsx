@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ChevronDown,
   ChevronUp,
   Clock,
   Globe,
+  GripVertical,
   ImagePlus,
   MapPin,
   Pencil,
@@ -14,6 +15,7 @@ import {
   Trash2,
   Utensils,
   Lightbulb,
+  X,
 } from 'lucide-react';
 import type { ActivitySlot, BackupIdea, DayMeal, TripDay } from '../types/trip';
 import { uid } from '../types/trip';
@@ -31,6 +33,7 @@ interface DayCardProps {
   onUpdate: (updated: TripDay) => void;
   onDeleteDay: () => void;
   onSlotAction?: (slot: ActivitySlot, mode: 'move' | 'replace') => void;
+  onMoveSlotToDay?: (slot: ActivitySlot, targetDayId: string) => void;
   onLightbox: (src: string, caption: string) => void;
 }
 
@@ -44,6 +47,7 @@ export function DayCard({
   onUpdate,
   onDeleteDay,
   onSlotAction,
+  onMoveSlotToDay,
   onLightbox,
 }: DayCardProps) {
   const { t, lang } = useI18n();
@@ -55,8 +59,17 @@ export function DayCard({
   const [addingSlot, setAddingSlot] = useState(false);
   const [editingSlotId, setEditingSlotId] = useState<string | null>(null);
   const [editSlotDraft, setEditSlotDraft] = useState<ActivitySlot | null>(null);
+  const [deletedSlotPrompt, setDeletedSlotPrompt] = useState<ActivitySlot | null>(null);
   const [addingMeal, setAddingMeal] = useState(false);
   const [addingBackup, setAddingBackup] = useState(false);
+
+  // Touch + mouse drag-and-drop state for activity slots
+  const [draggingSlotId, setDraggingSlotId] = useState<string | null>(null);
+  const [overSlotId, setOverSlotId] = useState<string | null>(null);
+  const [dragGhost, setDragGhost] = useState<{ x: number; y: number; title: string } | null>(null);
+  const dragSlotRef = useRef<ActivitySlot | null>(null);
+  const overSlotRef = useRef<string | null>(null);
+  const overDayRef = useRef<string | null>(null);
 
   const [slotDraft, setSlotDraft] = useState<Omit<ActivitySlot, 'id'>>({
     period: 'Matin',
@@ -124,6 +137,66 @@ export function DayCard({
     onUpdate({ ...day, slots: next });
   };
 
+  const handleSlotPointerDown = (e: React.PointerEvent, slot: ActivitySlot) => {
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    dragSlotRef.current = slot;
+    overSlotRef.current = null;
+    overDayRef.current = null;
+    setDraggingSlotId(slot.id);
+    setOverSlotId(null);
+    setDragGhost({ x: e.clientX, y: e.clientY, title: `${slot.period} · ${slot.title}` });
+  };
+
+  const handleSlotPointerMove = (e: React.PointerEvent) => {
+    if (!dragSlotRef.current) return;
+    setDragGhost((g) => (g ? { ...g, x: e.clientX, y: e.clientY } : null));
+    const els = document.elementsFromPoint(e.clientX, e.clientY);
+    const slotHit = els.find((el) => el.getAttribute('data-slot-id'));
+    const targetSlotId = slotHit?.getAttribute('data-slot-id') ?? null;
+    const dayHit = els.find((el) => el.getAttribute('data-day-card-id'));
+    const targetDayId = dayHit?.getAttribute('data-day-card-id') ?? null;
+
+    if (targetSlotId && targetSlotId !== dragSlotRef.current.id && day.slots.some((s) => s.id === targetSlotId)) {
+      overSlotRef.current = targetSlotId;
+      overDayRef.current = null;
+      setOverSlotId(targetSlotId);
+    } else if (targetDayId && targetDayId !== day.id) {
+      overSlotRef.current = null;
+      overDayRef.current = targetDayId;
+      setOverSlotId(null);
+    } else {
+      overSlotRef.current = null;
+      overDayRef.current = null;
+      setOverSlotId(null);
+    }
+  };
+
+  const handleSlotPointerUp = () => {
+    const dragged = dragSlotRef.current;
+    const targetSlotId = overSlotRef.current;
+    const targetDayId = overDayRef.current;
+    dragSlotRef.current = null;
+    overSlotRef.current = null;
+    overDayRef.current = null;
+    setDraggingSlotId(null);
+    setOverSlotId(null);
+    setDragGhost(null);
+
+    if (!dragged) return;
+    if (targetSlotId && targetSlotId !== dragged.id) {
+      const fromIdx = day.slots.findIndex((s) => s.id === dragged.id);
+      const toIdx = day.slots.findIndex((s) => s.id === targetSlotId);
+      if (fromIdx >= 0 && toIdx >= 0) {
+        const next = [...day.slots];
+        [next[fromIdx], next[toIdx]] = [next[toIdx], next[fromIdx]];
+        onUpdate({ ...day, slots: next });
+      }
+    } else if (targetDayId && targetDayId !== day.id && onMoveSlotToDay) {
+      onMoveSlotToDay(dragged, targetDayId);
+    }
+  };
+
   const activeImgSrc =
     imgStage === 0
       ? day.imageUrl || fallbackImageUrl || ''
@@ -132,7 +205,7 @@ export function DayCard({
         : '';
 
   return (
-    <article id={`day-${day.id}`} className="day-card">
+    <article id={`day-${day.id}`} data-day-card-id={day.id} className="day-card">
       <div className="day-card-grid">
         {/* Photo Column */}
         <div className="day-photo-col">
@@ -356,9 +429,33 @@ export function DayCard({
                     </div>
                   </form>
                 ) : (
-                  <div key={slot.id} className="slot-item">
+                  <div
+                    key={slot.id}
+                    data-slot-id={slot.id}
+                    className="slot-item"
+                    style={{
+                      opacity: draggingSlotId === slot.id ? 0.45 : 1,
+                      border: overSlotId === slot.id ? '2px dashed var(--primary)' : undefined,
+                      background: overSlotId === slot.id ? 'var(--primary-soft)' : undefined,
+                    }}
+                  >
                     <div className="slot-header">
-                      <span className="slot-period">{slot.period}</span>
+                      <div className="flex-row" style={{ gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn-icon btn-icon-sm no-print"
+                          style={{ width: 24, height: 24, touchAction: 'none', cursor: 'grab', color: 'var(--ink-muted)' }}
+                          title={lang === 'fr' ? 'Glisser pour intervertir' : 'Drag to reorder'}
+                          aria-label={lang === 'fr' ? `Glisser ${slot.title}` : `Drag ${slot.title}`}
+                          onPointerDown={(e) => handleSlotPointerDown(e, slot)}
+                          onPointerMove={handleSlotPointerMove}
+                          onPointerUp={handleSlotPointerUp}
+                          onPointerCancel={handleSlotPointerUp}
+                        >
+                          <GripVertical size={14} />
+                        </button>
+                        <span className="slot-period">{slot.period}</span>
+                      </div>
                       <div className="flex-row flex-wrap">
                         {slot.duration && (
                           <span className="badge badge-neutral">
@@ -444,7 +541,10 @@ export function DayCard({
                             className="btn-icon btn-icon-sm"
                             style={{ color: 'var(--danger)' }}
                             aria-label={t('delete')}
-                            onClick={() => onUpdate({ ...day, slots: day.slots.filter((s) => s.id !== slot.id) })}
+                            onClick={() => {
+                              onUpdate({ ...day, slots: day.slots.filter((s) => s.id !== slot.id) });
+                              setDeletedSlotPrompt(slot);
+                            }}
                           >
                             <Trash2 size={14} />
                           </button>
@@ -454,6 +554,107 @@ export function DayCard({
                   </div>
                 ),
               )
+            )}
+
+            {/* Post-Delete Smart Alternatives Prompt */}
+            {deletedSlotPrompt && (
+              <div className="callout callout-primary stack-xs no-print" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                <div className="flex-between" style={{ gap: 8 }}>
+                  <strong className="text-xs">
+                    {lang === 'fr'
+                      ? `« ${deletedSlotPrompt.title} » retirée — envie d’une alternative proche ?`
+                      : `Removed "${deletedSlotPrompt.title}" — want a nearby alternative?`}
+                  </strong>
+                  <button
+                    type="button"
+                    className="btn-icon btn-icon-sm"
+                    style={{ width: 22, height: 22 }}
+                    aria-label={t('close')}
+                    onClick={() => setDeletedSlotPrompt(null)}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+                <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+                  {onSlotAction && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => {
+                        const target = deletedSlotPrompt;
+                        setDeletedSlotPrompt(null);
+                        onSlotAction(target, 'replace');
+                      }}
+                    >
+                      <Sparkles size={12} />
+                      {lang === 'fr' ? 'Proposer des alternatives proches (IA)' : 'Suggest nearby alternatives (AI)'}
+                    </button>
+                  )}
+                  {day.backups.slice(0, 2).map((bk) => (
+                    <button
+                      key={bk.id}
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        onUpdate({
+                          ...day,
+                          slots: [
+                            ...day.slots,
+                            {
+                              id: uid('slot'),
+                              period: deletedSlotPrompt.period,
+                              title: bk.title,
+                              description: bk.description,
+                              mapsQuery: bk.mapsQuery || `${bk.title} ${destination}`,
+                            },
+                          ],
+                        });
+                        setDeletedSlotPrompt(null);
+                      }}
+                    >
+                      + {bk.title}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => {
+                      setSlotDraft((prev) => ({ ...prev, period: deletedSlotPrompt.period }));
+                      setAddingSlot(true);
+                      setDeletedSlotPrompt(null);
+                    }}
+                  >
+                    <Plus size={12} />
+                    {lang === 'fr' ? 'Ajouter moi-même' : 'Add manually'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {dragGhost && (
+              <div
+                style={{
+                  position: 'fixed',
+                  left: dragGhost.x,
+                  top: dragGhost.y,
+                  transform: 'translate(-50%, -120%)',
+                  pointerEvents: 'none',
+                  zIndex: 120,
+                  padding: '7px 13px',
+                  borderRadius: 'var(--radius-pill)',
+                  background: 'var(--primary)',
+                  color: '#fff',
+                  fontSize: '0.78rem',
+                  fontWeight: 600,
+                  boxShadow: 'var(--shadow-lg)',
+                  whiteSpace: 'nowrap',
+                  maxWidth: '80vw',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                ☰ {dragGhost.title}
+              </div>
             )}
 
             {editMode && (

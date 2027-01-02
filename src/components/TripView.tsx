@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  GripVertical,
   ImagePlus,
   Loader2,
   Map as MapIcon,
@@ -32,6 +33,7 @@ import { analyzeTripCoherence } from '../services/coherence';
 import { estimateSegmentMinutes, formatDurationMinutes, mapsCoordsUrl, mapsSearchUrl, searchPlaces } from '../services/geocoding';
 import { useI18n } from '../i18n/useI18n';
 import { DayCard } from './DayCard';
+import { DayReorderBar } from './DayReorderBar';
 import { MapView } from './MapView';
 import { RestaurantsView } from './RestaurantsView';
 import { CultureView } from './CultureView';
@@ -121,6 +123,7 @@ export function TripView({
   const [aiAdjustPrompt, setAiAdjustPrompt] = useState('');
   const [aiAdjustBusy, setAiAdjustBusy] = useState(false);
   const [coherenceOpen, setCoherenceOpen] = useState(false);
+  const [reorderDaysOpen, setReorderDaysOpen] = useState(false);
 
   const aiReady = isAIConfigured(aiSettings);
   const coherenceIssues = useMemo(() => analyzeTripCoherence(trip, lang), [trip, lang]);
@@ -425,16 +428,73 @@ export function TripView({
     setSlotAction(null);
   };
 
+  const handleSwapDays = (dayIdA: string, dayIdB: string) => {
+    const idxA = trip.days.findIndex((d) => d.id === dayIdA);
+    const idxB = trip.days.findIndex((d) => d.id === dayIdB);
+    if (idxA < 0 || idxB < 0 || idxA === idxB) return;
+    const dayA = trip.days[idxA];
+    const dayB = trip.days[idxB];
+    // Swap itinerary contents while keeping calendar dates & labels in chronological order
+    const nextDays = [...trip.days];
+    nextDays[idxA] = {
+      ...dayB,
+      id: dayA.id,
+      date: dayA.date,
+      shortLabel: dayA.shortLabel,
+      fullLabel: dayA.fullLabel,
+      weather: dayA.weather,
+    };
+    nextDays[idxB] = {
+      ...dayA,
+      id: dayB.id,
+      date: dayB.date,
+      shortLabel: dayB.shortLabel,
+      fullLabel: dayB.fullLabel,
+      weather: dayB.weather,
+    };
+    onUpdateTrip({ ...trip, days: nextDays, updatedAt: new Date().toISOString() });
+    onToast(
+      lang === 'fr'
+        ? `Jours ${dayA.shortLabel} et ${dayB.shortLabel} intervertis !`
+        : `Swapped ${dayA.shortLabel} and ${dayB.shortLabel}!`,
+    );
+  };
+
+  const handleDragMoveSlotToDay = (sourceDayId: string, slot: ActivitySlot, targetDayId: string) => {
+    if (sourceDayId === targetDayId) return;
+    const sortByPeriod = (list: ActivitySlot[]) =>
+      [...list].sort((a, b) => periodRank(a.period) - periodRank(b.period));
+    const nextDays = trip.days.map((d) => {
+      if (d.id === sourceDayId) return { ...d, slots: d.slots.filter((s) => s.id !== slot.id) };
+      if (d.id === targetDayId) return { ...d, slots: sortByPeriod([...d.slots, slot]) };
+      return d;
+    });
+    onUpdateTrip({ ...trip, days: nextDays, updatedAt: new Date().toISOString() });
+    const targetDay = trip.days.find((d) => d.id === targetDayId);
+    onToast(
+      lang === 'fr'
+        ? `« ${slot.title} » déplacée vers ${targetDay?.shortLabel ?? ''}`
+        : `Moved "${slot.title}" to ${targetDay?.shortLabel ?? ''}`,
+    );
+  };
+
   const handleReplaceSlot = (replacement: ActivitySlot) => {
     if (!slotAction) return;
     const { day: sourceDay, slot } = slotAction;
-    const nextDays = trip.days.map((d) =>
-      d.id === sourceDay.id
-        ? { ...d, slots: d.slots.map((s) => (s.id === slot.id ? replacement : s)) }
-        : d,
-    );
+    const sortByPeriod = (list: ActivitySlot[]) =>
+      [...list].sort((a, b) => periodRank(a.period) - periodRank(b.period));
+    const nextDays = trip.days.map((d) => {
+      if (d.id !== sourceDay.id) return d;
+      const exists = d.slots.some((s) => s.id === slot.id);
+      return {
+        ...d,
+        slots: exists
+          ? d.slots.map((s) => (s.id === slot.id ? replacement : s))
+          : sortByPeriod([...d.slots, replacement]),
+      };
+    });
     onUpdateTrip({ ...trip, days: nextDays, updatedAt: new Date().toISOString() });
-    onToast(lang === 'fr' ? `Créneau remplacé par « ${replacement.title} »` : `Slot replaced with "${replacement.title}"`);
+    onToast(lang === 'fr' ? `Activité remplacée par « ${replacement.title} »` : `Replaced with "${replacement.title}"`);
     setSlotAction(null);
   };
 
@@ -1230,13 +1290,33 @@ export function TripView({
               </div>
             ) : <div />}
 
-            {editMode && (
-              <button type="button" className="btn btn-primary btn-sm" onClick={handleAddDay}>
-                <Plus size={14} />
-                {t('addDay')}
-              </button>
-            )}
+            <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+              {trip.days.length > 1 && !isSharedPreview && (
+                <button
+                  type="button"
+                  className={`btn btn-sm ${reorderDaysOpen ? 'btn-primary' : 'btn-secondary'} no-print`}
+                  onClick={() => setReorderDaysOpen((v) => !v)}
+                >
+                  <GripVertical size={14} />
+                  {lang === 'fr' ? 'Intervertir les jours' : 'Swap days'}
+                </button>
+              )}
+              {editMode && (
+                <button type="button" className="btn btn-primary btn-sm" onClick={handleAddDay}>
+                  <Plus size={14} />
+                  {t('addDay')}
+                </button>
+              )}
+            </div>
           </div>
+
+          {reorderDaysOpen && trip.days.length > 1 && !isSharedPreview && (
+            <DayReorderBar
+              days={trip.days}
+              onSwapDays={handleSwapDays}
+              onClose={() => setReorderDaysOpen(false)}
+            />
+          )}
 
           <div className="stack-md">
             {visibleDays.map((day) => {
@@ -1276,6 +1356,7 @@ export function TripView({
                   }
                   onLightbox={(src, caption) => setLightbox({ src, caption })}
                   onSlotAction={(slot, mode) => setSlotAction({ day, slot, mode })}
+                  onMoveSlotToDay={(slot, targetDayId) => handleDragMoveSlotToDay(day.id, slot, targetDayId)}
                 />
               );
             })}
