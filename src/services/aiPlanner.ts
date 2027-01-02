@@ -2,7 +2,7 @@ import type { ActivitySlot, AISettings, BaseAccommodation, BudgetAssessment, Map
 import { uid } from '../types/trip';
 import { searchPlaces } from './geocoding';
 import { fetchTripWeather } from './weather';
-import { findBestPhoto } from './media';
+import { findBestPhoto, searchWikimediaPhotos } from './media';
 import {
   assignBaseForDate,
   buildTravelTimeMatrix,
@@ -11,6 +11,27 @@ import {
 } from './discoveryPlanner';
 
 const BASE_COLORS = ['#e06236', '#14665c', '#2b6cb0', '#b7791f', '#805ad5'];
+
+export function isValidIsoDate(s: unknown): s is string {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(`${s}T12:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+function safeHttpUrl(u: unknown): string | undefined {
+  if (typeof u !== 'string') return undefined;
+  const trimmed = u.trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : undefined;
+}
+
+function combineSignal(external?: AbortSignal, timeoutMs = 65_000): AbortSignal {
+  const timeoutSig = AbortSignal.timeout(timeoutMs);
+  if (!external) return timeoutSig;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([external, timeoutSig]);
+  }
+  return external;
+}
 
 export function isAIConfigured(settings: AISettings): boolean {
   if (settings.provider === 'proxy') return Boolean(settings.proxyUrl.trim());
@@ -39,11 +60,19 @@ async function readApiError(res: Response, fallback: string): Promise<string> {
   }
 }
 
-async function callLLMJson(systemPrompt: string, userPrompt: string, settings: AISettings): Promise<string> {
+async function callLLMJson(
+  systemPrompt: string,
+  userPrompt: string,
+  settings: AISettings,
+  signal?: AbortSignal,
+): Promise<string> {
+  const fetchSignal = combineSignal(signal, 65_000);
+
   if (settings.provider === 'proxy') {
     const res = await fetch(settings.proxyUrl.trim(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: fetchSignal,
       body: JSON.stringify({ systemPrompt, prompt: userPrompt }),
     });
     if (!res.ok) throw new Error(await readApiError(res, `Proxy HTTP ${res.status}`));
@@ -60,6 +89,7 @@ async function callLLMJson(systemPrompt: string, userPrompt: string, settings: A
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: fetchSignal,
       body: JSON.stringify({
         system_instruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
@@ -95,6 +125,7 @@ async function callLLMJson(systemPrompt: string, userPrompt: string, settings: A
       'Content-Type': 'application/json',
       Authorization: `Bearer ${settings.apiKey.trim()}`,
     },
+    signal: fetchSignal,
     body: JSON.stringify({
       model,
       temperature: 0.7,
@@ -358,46 +389,54 @@ export async function generateAITrip(
   input: WizardInput,
   settings: AISettings,
   onProgress?: (labelKey: string) => void,
+  signal?: AbortSignal,
 ): Promise<Trip> {
   onProgress?.('progressGeocode');
+
+  const destHit = (await searchPlaces(`${input.destination} ${input.country}`.trim(), input.lang, signal))[0];
+  const fallbackLat = destHit?.lat ?? 46.2;
+  const fallbackLng = destHit?.lng ?? 2.2;
 
   const userProvidedBases = !input.letAiChooseBases && input.bases.some((b) => b.name.trim().length > 0);
   let resolvedBases: BaseAccommodation[] = [];
 
   if (userProvidedBases) {
-    for (let i = 0; i < input.bases.length; i++) {
-      const raw = input.bases[i];
-      if (!raw.name.trim()) continue;
-      let lat = raw.lat;
-      let lng = raw.lng;
-      if (lat == null || lng == null) {
-        const hit = (await searchPlaces(`${raw.name} ${input.destination}`.trim(), input.lang))[0];
-        lat = hit?.lat ?? 0;
-        lng = hit?.lng ?? 0;
-      }
+    const validRaw = input.bases.filter((b) => b.name.trim().length > 0);
+    const geocoded = await Promise.all(
+      validRaw.map(async (raw) => {
+        if (raw.lat != null && raw.lng != null && !(raw.lat === 0 && raw.lng === 0)) {
+          return { lat: raw.lat, lng: raw.lng };
+        }
+        const hit = (await searchPlaces(`${raw.name} ${input.destination}`.trim(), input.lang, signal))[0];
+        return { lat: hit?.lat ?? fallbackLat, lng: hit?.lng ?? fallbackLng };
+      }),
+    );
+    validRaw.forEach((raw, i) => {
       resolvedBases.push({
         id: raw.id || uid('base'),
         name: raw.name.trim(),
         areaLabel: raw.areaLabel.trim() || input.destination,
         checkIn: raw.checkIn || input.startDate,
         checkOut: raw.checkOut || input.endDate,
-        lat,
-        lng,
+        lat: geocoded[i].lat,
+        lng: geocoded[i].lng,
         color: BASE_COLORS[i % BASE_COLORS.length],
         privateAddress: raw.privateAddress?.trim() || undefined,
         bookingRef: raw.bookingRef?.trim() || undefined,
         mapsQuery: `${raw.name} ${input.destination}`.trim(),
       });
-    }
+    });
   }
 
   onProgress?.('progressAI');
-  const dates = enumerateDates(input.startDate, input.endDate);
+  const safeStart = isValidIsoDate(input.startDate) ? input.startDate : new Date().toISOString().slice(0, 10);
+  const safeEnd = isValidIsoDate(input.endDate) && input.endDate >= safeStart ? input.endDate : safeStart;
+  const dates = enumerateDates(safeStart, safeEnd);
   const optimizeTravel = input.optimizeTravelTime !== false;
   const basesSection =
     resolvedBases.length > 0
       ? `User's booked bases (use these exact bases):\n${resolvedBases.map((b) => `- ${b.name} (${b.areaLabel}): ${b.checkIn} to ${b.checkOut} [${b.lat.toFixed(3)}, ${b.lng.toFixed(3)}]`).join('\n')}`
-      : `User has NOT booked bases yet (letAiChooseBases=true): You MUST propose the 1 to 3 geographically optimal bases in "recommendedBases" covering ${input.startDate} to ${input.endDate} to minimize daily driving/transit times.`;
+      : `User has NOT booked bases yet (letAiChooseBases=true): You MUST propose the 1 to 3 geographically optimal bases in "recommendedBases" covering ${safeStart} to ${safeEnd} to minimize daily driving/transit times.`;
 
   const travelersCount = input.travelersCount || 2;
   const foodBudgetLabel =
@@ -410,7 +449,7 @@ export async function generateAITrip(
   const userPrompt = `Language: ${input.lang === 'fr' ? 'French' : 'English'}
 Destination: ${input.destination} (${input.country})
 Requested Title: ${input.title || input.destination}
-Dates: ${input.startDate} to ${input.endDate} (${dates.length} days: ${dates.join(', ')})
+Dates: ${safeStart} to ${safeEnd} (${dates.length} days: ${dates.join(', ')})
 Travelers: ${travelersCount} person(s)
 Total Budget (all travelers combined): ${input.totalBudget ? `${input.totalBudget} €` : 'not specified (estimate a realistic minimum)'}
 Food Budget (for everyone): ${foodBudgetLabel}
@@ -421,51 +460,53 @@ Interests: ${input.interests.join(', ') || 'nature, scenery, authentic dining'}
 Extra wishes / conversation notes: ${input.notes || 'none'}
 ${basesSection}`;
 
-  const rawJson = await callLLMJson(SYSTEM_PROMPT, userPrompt, settings);
+  const rawJson = await callLLMJson(SYSTEM_PROMPT, userPrompt, settings, signal);
   const data = parseJsonObject(rawJson);
 
-  // If AI chose the optimal bases, resolve & geocode them now
+  // If AI chose the optimal bases, resolve & geocode them in parallel
   if (resolvedBases.length === 0) {
     const recBases = Array.isArray(data.recommendedBases)
-      ? (data.recommendedBases as Array<Record<string, unknown>>)
+      ? (data.recommendedBases as Array<Record<string, unknown>>).filter((rb) => String(rb.name ?? '').trim())
       : [];
-    for (let i = 0; i < recBases.length; i++) {
-      const rb = recBases[i];
+    const geoRec = await Promise.all(
+      recBases.map(async (rb) => {
+        const bName = String(rb.name ?? '').trim();
+        const lat = Number(rb.lat);
+        const lng = Number(rb.lng);
+        if (Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0)) {
+          return { lat, lng };
+        }
+        const hit = (await searchPlaces(`${bName} ${input.destination}`.trim(), input.lang, signal))[0];
+        return { lat: hit?.lat ?? fallbackLat, lng: hit?.lng ?? fallbackLng };
+      }),
+    );
+    recBases.forEach((rb, i) => {
       const bName = String(rb.name ?? '').trim();
-      if (!bName) continue;
-      let lat = Number(rb.lat);
-      let lng = Number(rb.lng);
-      if (!lat || !lng || Number.isNaN(lat) || Number.isNaN(lng)) {
-        const hit = (await searchPlaces(`${bName} ${input.destination}`.trim(), input.lang))[0];
-        lat = hit?.lat ?? 0;
-        lng = hit?.lng ?? 0;
-      }
       resolvedBases.push({
         id: uid('base'),
         name: bName,
         areaLabel: String(rb.areaLabel || rb.why || input.destination),
-        checkIn: String(rb.checkIn || input.startDate),
-        checkOut: String(rb.checkOut || input.endDate),
-        lat,
-        lng,
+        checkIn: isValidIsoDate(rb.checkIn) ? rb.checkIn : safeStart,
+        checkOut: isValidIsoDate(rb.checkOut) ? rb.checkOut : safeEnd,
+        lat: geoRec[i].lat,
+        lng: geoRec[i].lng,
         color: BASE_COLORS[i % BASE_COLORS.length],
         mapsQuery: `${bName} ${input.destination}`.trim(),
       });
-    }
+    });
   }
 
   // Absolute fallback if still empty
   if (resolvedBases.length === 0) {
-    const hit = (await searchPlaces(`${input.destination} ${input.country}`.trim(), input.lang))[0];
     resolvedBases = [
       {
         id: uid('base'),
         name: input.destination,
         areaLabel: input.country || input.destination,
-        checkIn: input.startDate,
-        checkOut: input.endDate,
-        lat: hit?.lat ?? 46.2,
-        lng: hit?.lng ?? 2.2,
+        checkIn: safeStart,
+        checkOut: safeEnd,
+        lat: fallbackLat,
+        lng: fallbackLng,
         color: BASE_COLORS[0],
         mapsQuery: `${input.destination} ${input.country}`.trim(),
       },
@@ -473,32 +514,62 @@ ${basesSection}`;
   }
 
   onProgress?.('progressPhotos');
-  // Strict deduplication set so NO two days/hero/classics ever reuse the same photo
+  // Strict deduplication set so NO two days/hero/classics ever reuse the same photo,
+  // while fetching Wikimedia candidate pools in parallel for speed.
   const usedPhotoUrls = new Set<string>();
   const heroQuery = typeof data.heroImageQuery === 'string' ? data.heroImageQuery : `${input.destination} landscape`;
-  const heroPhoto = await findBestPhoto(heroQuery, input.destination, usedPhotoUrls);
-
   const locale = input.lang === 'fr' ? 'fr-FR' : 'en-US';
   const rawDays = Array.isArray(data.days) ? (data.days as Array<Record<string, unknown>>) : [];
+  const rawMissed = Array.isArray(data.missedClassics)
+    ? (data.missedClassics as Array<Record<string, unknown>>).slice(0, 8)
+    : [];
 
-  const days: TripDay[] = [];
-  for (let idx = 0; idx < dates.length; idx++) {
-    const iso = dates[idx];
+  const [heroPhoto, dayCandidatePools, missedCandidatePools, fallbackPool] = await Promise.all([
+    findBestPhoto(heroQuery, input.destination, usedPhotoUrls),
+    Promise.all(
+      dates.map((iso, idx) => {
+        const rDay = rawDays[idx] ?? {};
+        const base = assignBaseForDate(iso, resolvedBases);
+        const q = typeof rDay.imageQuery === 'string' ? rDay.imageQuery : `${base.name} ${input.destination} landscape`;
+        return searchWikimediaPhotos(q, 6);
+      }),
+    ),
+    Promise.all(
+      rawMissed.map((mc) => {
+        const q = typeof mc.imageQuery === 'string' ? mc.imageQuery : `${String(mc.title ?? '')} ${input.destination}`;
+        return searchWikimediaPhotos(q, 5);
+      }),
+    ),
+    searchWikimediaPhotos(`${input.destination} landscape scenery`, 12),
+  ]);
+
+  const pickUniqueFrom = (
+    primary: Awaited<ReturnType<typeof searchWikimediaPhotos>>,
+    backup: Awaited<ReturnType<typeof searchWikimediaPhotos>>,
+  ) => {
+    const found =
+      primary.find((p) => !usedPhotoUrls.has(p.thumbUrl)) ??
+      backup.find((p) => !usedPhotoUrls.has(p.thumbUrl)) ??
+      null;
+    if (found) usedPhotoUrls.add(found.thumbUrl);
+    return found;
+  };
+
+  const days: TripDay[] = dates.map((iso, idx) => {
     const rDay = rawDays[idx] ?? {};
     const base = assignBaseForDate(iso, resolvedBases);
     const dObj = new Date(`${iso}T12:00:00Z`);
     const wdShort = new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(dObj).replace('.', '');
     const fullRaw = new Intl.DateTimeFormat(locale, { weekday: 'long', day: 'numeric', month: 'long' }).format(dObj);
 
-    const q = typeof rDay.imageQuery === 'string' ? rDay.imageQuery : `${base.name} ${input.destination} landscape`;
-    const photo = await findBestPhoto(q, `${base.name} ${input.destination}`, usedPhotoUrls);
+    const photo = pickUniqueFrom(dayCandidatePools[idx] ?? [], fallbackPool);
     const rawPace = String(rDay.dayPace ?? '');
     const dayPace: TripDay['dayPace'] =
       rawPace === 'relaxed' || rawPace === 'balanced' || rawPace === 'intense'
         ? rawPace
         : undefined;
 
-    days.push({
+    return {
       id: `day-${idx + 1}`,
       date: iso,
       shortLabel: `${wdShort.charAt(0).toUpperCase()}${wdShort.slice(1)}. ${dObj.getUTCDate()}`,
@@ -518,7 +589,7 @@ ${basesSection}`;
             bookingBadge: s.bookingBadge ? String(s.bookingBadge) : undefined,
             description: String(s.description ?? ''),
             mapsQuery: s.mapsQuery ? String(s.mapsQuery) : undefined,
-            website: typeof s.website === 'string' && /^https?:\/\//i.test(s.website) ? s.website : undefined,
+            website: safeHttpUrl(s.website),
           }))
         : [],
       meals: Array.isArray(rDay.meals)
@@ -539,10 +610,10 @@ ${basesSection}`;
             mapsQuery: bk.mapsQuery ? String(bk.mapsQuery) : undefined,
           }))
         : [],
-    });
-  }
+    };
+  });
 
-  // Build map points & routes
+  // Build map points & routes (geocode missing coords in parallel)
   const mapPoints: MapPoint[] = resolvedBases.map((b) => ({
     id: b.id,
     name: `Base: ${b.name}`,
@@ -555,15 +626,23 @@ ${basesSection}`;
 
   const dayRoutes: Record<string, string[]> = {};
   const rawPts = Array.isArray(data.mapPoints) ? (data.mapPoints as Array<Record<string, unknown>>) : [];
-  for (const rp of rawPts) {
-    let lat = Number(rp.lat);
-    let lng = Number(rp.lng);
-    if (!lat || !lng || Number.isNaN(lat) || Number.isNaN(lng)) {
-      const hit = (await searchPlaces(`${String(rp.name ?? '')} ${input.destination}`, input.lang))[0];
-      if (!hit) continue;
-      lat = hit.lat;
-      lng = hit.lng;
-    }
+  const resolvedRawPts = await Promise.all(
+    rawPts.map(async (rp) => {
+      let lat = Number(rp.lat);
+      let lng = Number(rp.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+        const hit = (await searchPlaces(`${String(rp.name ?? '')} ${input.destination}`, input.lang, signal))[0];
+        if (!hit) return null;
+        lat = hit.lat;
+        lng = hit.lng;
+      }
+      return { rp, lat, lng };
+    }),
+  );
+
+  for (const item of resolvedRawPts) {
+    if (!item) continue;
+    const { rp, lat, lng } = item;
     const dayIdx = typeof rp.dayIndex === 'number' ? rp.dayIndex : -1;
     const dayId = dayIdx >= 0 && dayIdx < days.length ? days[dayIdx].id : undefined;
     const ptId = uid('pt');
@@ -590,26 +669,27 @@ ${basesSection}`;
   }
 
   onProgress?.('progressWeather');
-  const daysWithWeather = await fetchTripWeather(resolvedBases, days, input.lang);
+  let daysWithWeather = days;
+  try {
+    daysWithWeather = await fetchTripWeather(resolvedBases, days, input.lang);
+  } catch {
+    // Keep trip creation succeeding even if Open-Meteo is temporarily unreachable
+  }
 
   onProgress?.('progressFinalize');
   const now = new Date().toISOString();
 
-  const missedClassics: Trip['missedClassics'] = [];
-  if (Array.isArray(data.missedClassics)) {
-    for (const mc of (data.missedClassics as Array<Record<string, unknown>>).slice(0, 8)) {
-      const q = typeof mc.imageQuery === 'string' ? mc.imageQuery : `${String(mc.title ?? '')} ${input.destination}`;
-      const p = await findBestPhoto(q, input.destination, usedPhotoUrls);
-      missedClassics.push({
-        id: uid('mc'),
-        title: String(mc.title ?? ''),
-        verdict: String(mc.verdict ?? ''),
-        imageUrl: p?.thumbUrl || undefined,
-        why: String(mc.why ?? ''),
-        swap: String(mc.swap ?? ''),
-      });
-    }
-  }
+  const missedClassics: Trip['missedClassics'] = rawMissed.map((mc, idx) => {
+    const p = pickUniqueFrom(missedCandidatePools[idx] ?? [], fallbackPool);
+    return {
+      id: uid('mc'),
+      title: String(mc.title ?? ''),
+      verdict: String(mc.verdict ?? ''),
+      imageUrl: p?.thumbUrl || undefined,
+      why: String(mc.why ?? ''),
+      swap: String(mc.swap ?? ''),
+    };
+  });
 
   let budgetAssessment: BudgetAssessment | undefined;
   if (data.budgetAssessment && typeof data.budgetAssessment === 'object') {
@@ -803,15 +883,83 @@ export async function enhanceTripWithAI(
       return {
         ...d,
         title: p.title ? String(p.title) : d.title,
-        slots: Array.isArray(p.slots) ? (p.slots as TripDay['slots']) : d.slots,
-        meals: Array.isArray(p.meals) ? (p.meals as TripDay['meals']) : d.meals,
-        backups: Array.isArray(p.backups) ? (p.backups as TripDay['backups']) : d.backups,
+        slots: Array.isArray(p.slots)
+          ? (p.slots as Array<Record<string, unknown>>).map((s) => ({
+              id: s.id ? String(s.id) : uid('slot'),
+              period: String(s.period ?? ''),
+              title: String(s.title ?? ''),
+              duration: s.duration ? String(s.duration) : undefined,
+              bookingBadge: s.bookingBadge ? String(s.bookingBadge) : undefined,
+              description: String(s.description ?? ''),
+              mapsQuery: s.mapsQuery ? String(s.mapsQuery) : undefined,
+              website: safeHttpUrl(s.website),
+            }))
+          : d.slots,
+        meals: Array.isArray(p.meals)
+          ? (p.meals as Array<Record<string, unknown>>).map((m) => ({
+              id: m.id ? String(m.id) : uid('meal'),
+              type: String(m.type ?? ''),
+              name: String(m.name ?? ''),
+              description: String(m.description ?? ''),
+              price: m.price ? String(m.price) : undefined,
+              mapsQuery: m.mapsQuery ? String(m.mapsQuery) : undefined,
+            }))
+          : d.meals,
+        backups: Array.isArray(p.backups)
+          ? (p.backups as Array<Record<string, unknown>>).map((b) => ({
+              id: b.id ? String(b.id) : uid('bk'),
+              title: String(b.title ?? ''),
+              description: String(b.description ?? ''),
+              mapsQuery: b.mapsQuery ? String(b.mapsQuery) : undefined,
+            }))
+          : d.backups,
       };
     });
   }
-  if (Array.isArray(patch.restaurants)) next.restaurants = patch.restaurants as Trip['restaurants'];
-  if (Array.isArray(patch.culturalEvents)) next.culturalEvents = patch.culturalEvents as Trip['culturalEvents'];
-  if (Array.isArray(patch.checklist)) next.checklist = patch.checklist as Trip['checklist'];
-  if (Array.isArray(patch.practicalTips)) next.practicalTips = patch.practicalTips as Trip['practicalTips'];
+  if (Array.isArray(patch.restaurants)) {
+    next.restaurants = (patch.restaurants as Array<Record<string, unknown>>).map((r) => ({
+      id: r.id ? String(r.id) : uid('rest'),
+      name: String(r.name ?? ''),
+      area: String(r.area ?? ''),
+      meal: (r.meal === 'midi' || r.meal === 'soir' || r.meal === 'both' ? r.meal : 'both') as 'midi' | 'soir' | 'both',
+      rating: r.rating ? String(r.rating) : undefined,
+      price: r.price ? String(r.price) : undefined,
+      specialty: String(r.specialty ?? ''),
+      note: String(r.note ?? ''),
+      closedDays: r.closedDays ? String(r.closedDays) : undefined,
+      phone: r.phone ? String(r.phone) : undefined,
+      mapsQuery: r.mapsQuery ? String(r.mapsQuery) : undefined,
+    }));
+  }
+  if (Array.isArray(patch.culturalEvents)) {
+    next.culturalEvents = (patch.culturalEvents as Array<Record<string, unknown>>).map((c) => ({
+      id: c.id ? String(c.id) : uid('cult'),
+      when: String(c.when ?? ''),
+      where: String(c.where ?? ''),
+      title: String(c.title ?? ''),
+      description: String(c.description ?? ''),
+      imageUrl: safeHttpUrl(c.imageUrl),
+      tag: c.tag ? String(c.tag) : undefined,
+    }));
+  }
+  if (Array.isArray(patch.checklist)) {
+    next.checklist = (patch.checklist as Array<Record<string, unknown>>).map((c) => ({
+      id: c.id ? String(c.id) : uid('chk'),
+      label: String(c.label ?? c.title ?? ''),
+      detail: c.detail ? String(c.detail) : undefined,
+      category: (['booking', 'transport', 'packing', 'health', 'admin', 'docs', 'gear', 'money', 'other'].includes(String(c.category))
+        ? String(c.category)
+        : 'booking') as Trip['checklist'][number]['category'],
+      done: Boolean(c.done),
+      url: safeHttpUrl(c.url),
+    }));
+  }
+  if (Array.isArray(patch.practicalTips)) {
+    next.practicalTips = (patch.practicalTips as Array<Record<string, unknown>>).map((pt) => ({
+      id: pt.id ? String(pt.id) : uid('tip'),
+      title: String(pt.title ?? ''),
+      content: String(pt.content ?? ''),
+    }));
+  }
   return next;
 }

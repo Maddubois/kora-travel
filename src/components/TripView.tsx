@@ -5,11 +5,13 @@ import {
   Calendar,
   CheckCircle2,
   Compass,
+  Copy,
   Eye,
   EyeOff,
   ImagePlus,
   Map as MapIcon,
   MapPin,
+  Navigation,
   Pencil,
   Plus,
   RefreshCw,
@@ -18,10 +20,10 @@ import {
   Utensils,
   Wallet,
 } from 'lucide-react';
-import type { ActivitySlot, AISettings, Trip, TripDay } from '../types/trip';
+import type { ActivitySlot, AISettings, BaseAccommodation, Trip, TripDay } from '../types/trip';
 import { uid } from '../types/trip';
 import { fetchTripWeather } from '../services/weather';
-import { estimateSegmentMinutes, formatDurationMinutes, mapsCoordsUrl, mapsSearchUrl } from '../services/geocoding';
+import { estimateSegmentMinutes, formatDurationMinutes, mapsCoordsUrl, mapsSearchUrl, searchPlaces } from '../services/geocoding';
 import { useI18n } from '../i18n/useI18n';
 import { DayCard } from './DayCard';
 import { MapView } from './MapView';
@@ -33,6 +35,7 @@ import { PracticalView } from './PracticalView';
 import { PhotoPickerModal } from './PhotoPickerModal';
 import { ShareModal } from './ShareModal';
 import { SlotActionModal } from './SlotActionModal';
+import { TodayCard } from './TodayCard';
 import { Lightbox } from './Lightbox';
 
 export type TripTab = 'programme' | 'carte' | 'restos' | 'culture' | 'highlights' | 'missed' | 'pratique';
@@ -61,17 +64,109 @@ export function TripView({
   onToast,
 }: TripViewProps) {
   const { t, lang } = useI18n();
+  const todayIso = new Date().toLocaleDateString('en-CA');
+  const todayIdx = trip.days.findIndex((d) => d.date === todayIso);
+  const isDuringTrip = todayIdx >= 0;
+
   const [activeTab, setActiveTab] = useState<TripTab>('programme');
   const [baseFilter, setBaseFilter] = useState<string>('all');
   const [editMode, setEditMode] = useState(false);
   const [revealPrivate, setRevealPrivate] = useState(false);
+  const [liveMode, setLiveMode] = useState(isDuringTrip);
+  const [liveDayIdx, setLiveDayIdx] = useState(isDuringTrip ? todayIdx : 0);
   const [refreshingWeather, setRefreshingWeather] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [heroPickerOpen, setHeroPickerOpen] = useState(false);
   const [lightbox, setLightbox] = useState<{ src: string; caption: string } | null>(null);
   const [slotAction, setSlotAction] = useState<{ day: TripDay; slot: ActivitySlot; mode: 'move' | 'replace' } | null>(null);
+  const [budgetExpanded, setBudgetExpanded] = useState(trip.budgetAssessment?.status === 'unrealistic');
+  const [editingBaseId, setEditingBaseId] = useState<string | null>(null);
+  const [baseDraft, setBaseDraft] = useState<BaseAccommodation | null>(null);
+  const [savingBase, setSavingBase] = useState(false);
 
   const visibleDays = baseFilter === 'all' ? trip.days : trip.days.filter((d) => d.baseId === baseFilter);
+  const safeLiveIdx = Math.min(Math.max(0, liveDayIdx), Math.max(0, trip.days.length - 1));
+  const liveDay = trip.days[safeLiveIdx];
+
+  const handleSaveBase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!baseDraft || !baseDraft.name.trim()) return;
+    const oldBase = trip.bases.find((b) => b.id === baseDraft.id);
+    setSavingBase(true);
+    try {
+      let lat = baseDraft.lat;
+      let lng = baseDraft.lng;
+      const addrChanged =
+        (baseDraft.privateAddress || '') !== (oldBase?.privateAddress || '') ||
+        baseDraft.name !== oldBase?.name ||
+        baseDraft.areaLabel !== oldBase?.areaLabel;
+
+      if (addrChanged) {
+        const query =
+          baseDraft.privateAddress?.trim() ||
+          `${baseDraft.name.trim()} ${baseDraft.areaLabel.trim()} ${trip.destination}`.trim();
+        const hit = (await searchPlaces(query, lang))[0];
+        if (hit && Number.isFinite(hit.lat) && Number.isFinite(hit.lng)) {
+          lat = hit.lat;
+          lng = hit.lng;
+        }
+      }
+
+      const updatedBase: BaseAccommodation = {
+        ...baseDraft,
+        name: baseDraft.name.trim(),
+        areaLabel: baseDraft.areaLabel.trim() || trip.destination,
+        privateAddress: baseDraft.privateAddress?.trim() || undefined,
+        bookingRef: baseDraft.bookingRef?.trim() || undefined,
+        mapsQuery: baseDraft.privateAddress?.trim() || `${baseDraft.name.trim()} ${trip.destination}`.trim(),
+        lat,
+        lng,
+      };
+
+      const nextBases = trip.bases.map((b) => (b.id === updatedBase.id ? updatedBase : b));
+      const nextDays = trip.days.map((d) =>
+        d.baseId === updatedBase.id ? { ...d, baseName: updatedBase.name } : d,
+      );
+      const nextMapPoints = trip.mapPoints.map((pt) =>
+        pt.type === 'base' && (pt.id === updatedBase.id || (oldBase && pt.name.includes(oldBase.name)))
+          ? {
+              ...pt,
+              name: `Base: ${updatedBase.name}`,
+              lat: updatedBase.lat,
+              lng: updatedBase.lng,
+              mapsQuery: updatedBase.mapsQuery,
+              description: `${updatedBase.areaLabel} (${updatedBase.checkIn} → ${updatedBase.checkOut})`,
+            }
+          : pt,
+      );
+
+      onUpdateTrip({
+        ...trip,
+        bases: nextBases,
+        days: nextDays,
+        mapPoints: nextMapPoints,
+        updatedAt: new Date().toISOString(),
+      });
+      if (updatedBase.bookingRef || updatedBase.privateAddress) {
+        setRevealPrivate(true);
+      }
+      setEditingBaseId(null);
+      setBaseDraft(null);
+      onToast(lang === 'fr' ? 'Logement mis à jour' : 'Stay updated');
+    } finally {
+      setSavingBase(false);
+    }
+  };
+
+  const periodRank = (period: string): number => {
+    const p = period.toLowerCase();
+    if (p.includes('matin') || p.includes('morning')) return 1;
+    if (p.includes('midi') || p.includes('lunch') || p.includes('noon')) return 2;
+    if (p.includes('après') || p.includes('apres') || p.includes('afternoon')) return 3;
+    if (p.includes('fin') || p.includes('late') || p.includes('coucher') || p.includes('sunset')) return 4;
+    if (p.includes('soir') || p.includes('evening') || p.includes('night')) return 5;
+    return 3;
+  };
 
   const handleRefreshWeather = async () => {
     setRefreshingWeather(true);
@@ -98,15 +193,18 @@ export function TripView({
     if (!slotAction) return;
     const { day: sourceDay, slot } = slotAction;
     const movedSlot: ActivitySlot = { ...slot, period: newPeriod };
+    const sortByPeriod = (list: ActivitySlot[]) =>
+      [...list].sort((a, b) => periodRank(a.period) - periodRank(b.period));
+
     const nextDays = trip.days.map((d) => {
       if (sourceDay.id === targetDayId && d.id === sourceDay.id) {
-        return { ...d, slots: d.slots.map((s) => (s.id === slot.id ? movedSlot : s)) };
+        return { ...d, slots: sortByPeriod(d.slots.map((s) => (s.id === slot.id ? movedSlot : s))) };
       }
       if (d.id === sourceDay.id) {
         return { ...d, slots: d.slots.filter((s) => s.id !== slot.id) };
       }
       if (d.id === targetDayId) {
-        return { ...d, slots: [...d.slots, movedSlot] };
+        return { ...d, slots: sortByPeriod([...d.slots, movedSlot]) };
       }
       return d;
     });
@@ -199,13 +297,13 @@ export function TripView({
           <div className="trip-hero-scrim" />
 
           <div className="trip-hero-top no-print">
-            <button type="button" className="hero-glass-btn" onClick={onBack}>
+            <button type="button" className="hero-glass-btn" onClick={onBack} aria-label={t('myTrips')}>
               <ArrowLeft size={14} />
               <span className="hide-xs">{t('myTrips')}</span>
             </button>
             <div className="flex-row" style={{ gap: 6, flexWrap: 'nowrap' }}>
               {editMode && (
-                <button type="button" className="hero-glass-btn" onClick={() => setHeroPickerOpen(true)}>
+                <button type="button" className="hero-glass-btn" onClick={() => setHeroPickerOpen(true)} aria-label={t('changePhoto')}>
                   <ImagePlus size={14} />
                 </button>
               )}
@@ -239,8 +337,16 @@ export function TripView({
           <div className="trip-hero-content">
             <div className="flex-row flex-wrap">
               <span className="hero-tag">{trip.dateRangeLabel}</span>
-              <span className="hero-tag">{t('daysCount', { n: trip.days.length })}</span>
-              <span className="hero-tag">{t('basesCount', { n: trip.bases.length })}</span>
+              {!trip.dateRangeLabel.toLowerCase().includes(`${trip.days.length} `) && (
+                <span className="hero-tag">
+                  {lang === 'fr'
+                    ? `${trip.days.length} ${trip.days.length > 1 ? 'jours' : 'jour'}`
+                    : `${trip.days.length} ${trip.days.length > 1 ? 'days' : 'day'}`}
+                </span>
+              )}
+              <span className="hero-tag">
+                {trip.bases.length} {trip.bases.length > 1 ? 'bases' : 'base'}
+              </span>
               {trip.templateBadge && <span className="hero-tag" style={{ background: 'var(--accent)' }}>{trip.templateBadge}</span>}
             </div>
             <h1 className="trip-hero-title">{trip.title}</h1>
@@ -256,6 +362,71 @@ export function TripView({
               const adults = trip.travelersCount || 2;
               const bookingUrl = `https://www.booking.com/searchresults.html?ss=${query}&checkin=${encodeURIComponent(b.checkIn)}&checkout=${encodeURIComponent(b.checkOut)}&group_adults=${adults}`;
               const airbnbUrl = `https://www.airbnb.com/s/${query}/homes?checkin=${encodeURIComponent(b.checkIn)}&checkout=${encodeURIComponent(b.checkOut)}&adults=${adults}`;
+              const isBooked = Boolean(b.bookingRef || b.privateAddress);
+
+              if (editingBaseId === b.id && baseDraft) {
+                return (
+                  <form key={b.id} className="base-item stack-xs" style={{ gridColumn: '1 / -1' }} onSubmit={(e) => void handleSaveBase(e)}>
+                    <div className="form-grid form-grid-2">
+                      <input
+                        className="input"
+                        placeholder={lang === 'fr' ? 'Nom du logement / ville *' : 'Stay / town name *'}
+                        value={baseDraft.name}
+                        onChange={(e) => setBaseDraft({ ...baseDraft, name: e.target.value })}
+                        required
+                      />
+                      <input
+                        className="input"
+                        placeholder={lang === 'fr' ? 'Zone / quartier' : 'Area / region'}
+                        value={baseDraft.areaLabel}
+                        onChange={(e) => setBaseDraft({ ...baseDraft, areaLabel: e.target.value })}
+                      />
+                      <input
+                        type="date"
+                        className="input"
+                        value={baseDraft.checkIn}
+                        onChange={(e) => setBaseDraft({ ...baseDraft, checkIn: e.target.value })}
+                      />
+                      <input
+                        type="date"
+                        className="input"
+                        min={baseDraft.checkIn}
+                        value={baseDraft.checkOut}
+                        onChange={(e) => setBaseDraft({ ...baseDraft, checkOut: e.target.value })}
+                      />
+                      <input
+                        className="input"
+                        placeholder={lang === 'fr' ? 'Code résa / réf. (privé)' : 'Booking ref (private)'}
+                        value={baseDraft.bookingRef || ''}
+                        onChange={(e) => setBaseDraft({ ...baseDraft, bookingRef: e.target.value })}
+                      />
+                      <input
+                        className="input"
+                        placeholder={lang === 'fr' ? 'Adresse exacte (privé, géocodé)' : 'Exact address (private, geocoded)'}
+                        value={baseDraft.privateAddress || ''}
+                        onChange={(e) => setBaseDraft({ ...baseDraft, privateAddress: e.target.value })}
+                      />
+                    </div>
+                    <div className="flex-row" style={{ justifyContent: 'flex-end' }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={savingBase}
+                        onClick={() => {
+                          setEditingBaseId(null);
+                          setBaseDraft(null);
+                        }}
+                      >
+                        {t('cancel')}
+                      </button>
+                      <button type="submit" className="btn btn-primary btn-sm" disabled={savingBase}>
+                        {savingBase ? (lang === 'fr' ? 'Enregistrement…' : 'Saving…') : t('save')}
+                      </button>
+                    </div>
+                  </form>
+                );
+              }
+
               return (
                 <div key={b.id} className="base-item">
                   <div className="flex-row" style={{ alignItems: 'flex-start', minWidth: 0 }}>
@@ -263,54 +434,119 @@ export function TripView({
                     <div className="stack-xs" style={{ minWidth: 0 }}>
                       <div className="text-sm font-bold truncate">{b.name}</div>
                       <div className="text-xs text-muted">
-                        {b.areaLabel} · {b.checkIn} → {b.checkOut}
+                        <span>{b.areaLabel}</span>{' · '}
+                        <span style={{ whiteSpace: 'nowrap' }}>{b.checkIn} → {b.checkOut}</span>
                       </div>
-                      <div className="flex-row flex-wrap no-print" style={{ gap: 6, marginTop: 2 }}>
-                        <a
-                          href={bookingUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="badge badge-info"
-                          style={{ textDecoration: 'none' }}
-                        >
-                          Booking ↗
-                        </a>
-                        <a
-                          href={airbnbUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="badge badge-accent"
-                          style={{ textDecoration: 'none' }}
-                        >
-                          Airbnb ↗
-                        </a>
-                      </div>
+                      {!isBooked && (
+                        <div className="flex-row flex-wrap no-print" style={{ gap: 6, marginTop: 2 }}>
+                          <a
+                            href={bookingUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="badge badge-info"
+                            style={{ textDecoration: 'none' }}
+                          >
+                            Booking ↗
+                          </a>
+                          <a
+                            href={airbnbUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="badge badge-accent"
+                            style={{ textDecoration: 'none' }}
+                          >
+                            Airbnb ↗
+                          </a>
+                        </div>
+                      )}
                       {revealPrivate && (b.bookingRef || b.privateAddress) && (
-                        <div className="text-xs text-primary font-medium">
-                          {b.bookingRef && <div>Ref: {b.bookingRef}</div>}
-                          {b.privateAddress && <div>{b.privateAddress}</div>}
+                        <div className="text-xs text-primary font-medium stack-xs" style={{ gap: 2 }}>
+                          {b.bookingRef && (
+                            <div className="flex-row" style={{ gap: 4 }}>
+                              <span>Ref: {b.bookingRef}</span>
+                              <button
+                                type="button"
+                                className="btn-icon btn-icon-sm"
+                                style={{ width: 22, height: 22 }}
+                                aria-label={lang === 'fr' ? 'Copier la référence' : 'Copy ref'}
+                                onClick={() => {
+                                  void navigator.clipboard?.writeText(b.bookingRef!).then(() => {
+                                    onToast(lang === 'fr' ? 'Référence copiée' : 'Reference copied');
+                                  });
+                                }}
+                              >
+                                <Copy size={11} />
+                              </button>
+                            </div>
+                          )}
+                          {b.privateAddress && (
+                            <div className="flex-row" style={{ gap: 4 }}>
+                              <span>{b.privateAddress}</span>
+                              <button
+                                type="button"
+                                className="btn-icon btn-icon-sm"
+                                style={{ width: 22, height: 22 }}
+                                aria-label={lang === 'fr' ? 'Copier l’adresse' : 'Copy address'}
+                                onClick={() => {
+                                  void navigator.clipboard?.writeText(b.privateAddress!).then(() => {
+                                    onToast(lang === 'fr' ? 'Adresse copiée' : 'Address copied');
+                                  });
+                                }}
+                              >
+                                <Copy size={11} />
+                              </button>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
                   </div>
-                  <a
-                    href={b.mapsQuery ? mapsSearchUrl(b.mapsQuery) : mapsCoordsUrl(b.lat, b.lng, b.name)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn-icon btn-icon-sm"
-                    title="GPS"
-                  >
-                    <MapPin size={15} />
-                  </a>
+                  <div className="flex-row" style={{ gap: 2, flexShrink: 0 }}>
+                    {!isSharedPreview && (
+                      <button
+                        type="button"
+                        className="btn-icon btn-icon-sm no-print"
+                        title={lang === 'fr' ? 'Modifier le logement / réf.' : 'Edit stay / booking ref'}
+                        aria-label={lang === 'fr' ? `Modifier ${b.name}` : `Edit ${b.name}`}
+                        onClick={() => {
+                          setEditingBaseId(b.id);
+                          setBaseDraft({ ...b });
+                        }}
+                      >
+                        <Pencil size={13} />
+                      </button>
+                    )}
+                    <a
+                      href={b.privateAddress ? mapsSearchUrl(b.privateAddress) : b.mapsQuery ? mapsSearchUrl(b.mapsQuery) : mapsCoordsUrl(b.lat, b.lng, b.name)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn-icon btn-icon-sm"
+                      title="GPS"
+                      aria-label={`GPS ${b.name}`}
+                    >
+                      <MapPin size={15} />
+                    </a>
+                  </div>
                 </div>
               );
             })}
           </div>
         )}
 
-        {/* Quick Links & Private Toggle */}
-        {(trip.quickLinks.length > 0 || hasPrivateData) && (
+        {/* Quick Links, Sur place toggle & Private Toggle */}
+        {(trip.days.length > 0 || trip.quickLinks.length > 0 || hasPrivateData) && (
           <div className="quick-links-bar hide-scrollbar no-print">
+            {trip.days.length > 0 && (
+              <button
+                type="button"
+                id="trip-live-mode-btn"
+                className={`quick-link-pill ${liveMode ? 'primary' : ''}`}
+                onClick={() => setLiveMode((v) => !v)}
+              >
+                <Navigation size={12} />
+                {lang === 'fr' ? 'Sur place' : 'On the road'}
+              </button>
+            )}
             {trip.quickLinks.map((ql) => (
               <a
                 key={ql.id}
@@ -337,7 +573,25 @@ export function TripView({
         )}
       </section>
 
-      {/* Budget & Realism Assessment Banner */}
+      {/* On-the-Road Live Today Card */}
+      {liveMode && liveDay && (
+        <TodayCard
+          trip={trip}
+          day={liveDay}
+          dayIndex={safeLiveIdx}
+          isLiveToday={isDuringTrip && safeLiveIdx === todayIdx}
+          onStepDay={
+            !isDuringTrip
+              ? (delta) => setLiveDayIdx((i) => Math.min(trip.days.length - 1, Math.max(0, i + delta)))
+              : undefined
+          }
+          onJumpToDay={jumpToDay}
+          onReplaceSlot={(day, slot) => setSlotAction({ day, slot, mode: 'replace' })}
+          onToast={onToast}
+        />
+      )}
+
+      {/* Collapsible Budget & Realism Assessment Banner */}
       {trip.budgetAssessment && (
         <section
           className={`callout ${
@@ -366,28 +620,42 @@ export function TripView({
               <div className="flex-row flex-wrap" style={{ gap: 6 }}>
                 {trip.totalBudget && (
                   <span className="badge badge-neutral">
-                    {lang === 'fr' ? `Budget visé : ${trip.totalBudget} €` : `Target: €${trip.totalBudget}`}
+                    {lang === 'fr' ? `Visé : ${trip.totalBudget} €` : `Target: €${trip.totalBudget}`}
                   </span>
                 )}
                 <span className="badge badge-primary">
                   {lang === 'fr'
-                    ? `Minimum réaliste : ${trip.budgetAssessment.estimatedMinTotal}`
-                    : `Realistic minimum: ${trip.budgetAssessment.estimatedMinTotal}`}
+                    ? `Min. réaliste : ${trip.budgetAssessment.estimatedMinTotal} €`
+                    : `Min: €${trip.budgetAssessment.estimatedMinTotal}`}
                 </span>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ padding: '2px 8px', fontSize: '0.74rem' }}
+                  onClick={() => setBudgetExpanded((v) => !v)}
+                >
+                  {budgetExpanded
+                    ? lang === 'fr' ? 'Réduire' : 'Hide'
+                    : lang === 'fr' ? 'Détails' : 'Details'}
+                </button>
               </div>
             </div>
-            {trip.budgetAssessment.breakdown && (
-              <div className="text-xs text-secondary">{trip.budgetAssessment.breakdown}</div>
-            )}
-            {trip.budgetAssessment.advice && (
-              <div className="text-xs font-medium">{trip.budgetAssessment.advice}</div>
-            )}
-            {trip.budgetAssessment.alternatives && trip.budgetAssessment.alternatives.length > 0 && (
-              <ul style={{ margin: '4px 0 0 18px', padding: 0 }} className="stack-xs text-xs text-secondary">
-                {trip.budgetAssessment.alternatives.map((alt, idx) => (
-                  <li key={idx}>{alt}</li>
-                ))}
-              </ul>
+            {budgetExpanded && (
+              <>
+                {trip.budgetAssessment.breakdown && (
+                  <div className="text-xs text-secondary">{trip.budgetAssessment.breakdown}</div>
+                )}
+                {trip.budgetAssessment.advice && (
+                  <div className="text-xs font-medium">{trip.budgetAssessment.advice}</div>
+                )}
+                {trip.budgetAssessment.alternatives && trip.budgetAssessment.alternatives.length > 0 && (
+                  <ul style={{ margin: '4px 0 0 18px', padding: 0 }} className="stack-xs text-xs text-secondary">
+                    {trip.budgetAssessment.alternatives.map((alt, idx) => (
+                      <li key={idx}>{alt}</li>
+                    ))}
+                  </ul>
+                )}
+              </>
             )}
           </div>
         </section>

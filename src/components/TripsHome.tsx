@@ -25,8 +25,12 @@ export function TripsHome({
   onImportTrip,
   onToast,
 }: TripsHomeProps) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const formatDays = (n: number) =>
+    lang === 'fr' ? `${n} ${n > 1 ? 'jours' : 'jour'}` : `${n} ${n > 1 ? 'days' : 'day'}`;
+  const formatBases = (n: number) => `${n} ${n > 1 ? 'bases' : 'base'}`;
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -62,8 +66,8 @@ export function TripsHome({
                   {trip.templateBadge || t('templateBadge')}
                 </span>
               )}
-              <span className="hero-tag">{t('daysCount', { n: trip.days.length })}</span>
-              <span className="hero-tag">{t('basesCount', { n: trip.bases.length })}</span>
+              <span className="hero-tag">{formatDays(trip.days.length)}</span>
+              <span className="hero-tag">{formatBases(trip.bases.length)}</span>
             </div>
             <h3>{trip.title}</h3>
           </div>
@@ -128,7 +132,7 @@ export function TripsHome({
         <div className="stack-md">
           <h1 className="home-hero-title">{t('heroTitle')}</h1>
           <p className="home-hero-sub">{t('heroSubtitle')}</p>
-          <div className="flex-row flex-wrap" style={{ paddingTop: 4 }}>
+          <div className="flex-row flex-wrap" style={{ paddingTop: 4, gap: 10 }}>
             <button type="button" id="home-create-trip-btn" className="btn btn-primary btn-lg" onClick={onCreateNew}>
               <Plus size={18} />
               {t('createTrip')}
@@ -136,10 +140,10 @@ export function TripsHome({
             <button
               type="button"
               id="home-import-json-btn"
-              className="btn btn-secondary btn-lg"
+              className="btn btn-ghost btn-sm"
               onClick={() => fileRef.current?.click()}
             >
-              <Upload size={17} />
+              <Upload size={14} />
               {t('importJson')}
             </button>
             <input ref={fileRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={handleFile} />
@@ -157,25 +161,17 @@ export function TripsHome({
       </section>
 
       {/* Saved Trips */}
-      <section className="stack-md">
-        <div className="section-header">
-          <div>
-            <h2 className="section-title">{t('savedTripsTitle')}</h2>
-            <p className="text-sm text-muted">{t('savedTripsSub')}</p>
+      {trips.length > 0 && (
+        <section className="stack-md">
+          <div className="section-header">
+            <div>
+              <h2 className="section-title">{t('savedTripsTitle')}</h2>
+              <p className="text-sm text-muted">{t('savedTripsSub')}</p>
+            </div>
           </div>
-        </div>
-        {trips.length === 0 ? (
-          <div className="card card-pad flex-between flex-wrap">
-            <p className="text-sm text-muted">{t('emptyTrips')}</p>
-            <button type="button" className="btn btn-primary btn-sm" onClick={onCreateNew}>
-              <Plus size={14} />
-              {t('createTrip')}
-            </button>
-          </div>
-        ) : (
           <div className="trips-grid">{trips.map((tr) => renderCard(tr, false))}</div>
-        )}
-      </section>
+        </section>
+      )}
 
       {/* Inspiration Templates */}
       <section className="stack-md">

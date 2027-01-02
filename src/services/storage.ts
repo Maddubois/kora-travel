@@ -28,11 +28,12 @@ export function loadTrips(fallbackTemplates: Trip[]): Trip[] {
   return [];
 }
 
-export function saveTrips(trips: Trip[]): void {
+export function saveTrips(trips: Trip[]): boolean {
   try {
     localStorage.setItem(BRAND.storageKeys.trips, JSON.stringify(trips));
+    return true;
   } catch {
-    // ignore quota errors
+    return false;
   }
 }
 

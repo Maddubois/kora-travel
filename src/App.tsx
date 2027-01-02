@@ -82,12 +82,21 @@ function AppShell() {
   }, [theme]);
 
   useEffect(() => {
-    saveTrips(trips);
+    const saved = saveTrips(trips);
+    if (!saved) {
+      showToast(
+        lang === 'fr'
+          ? 'Stockage navigateur plein — exporte tes voyages en JSON ou supprime un ancien voyage.'
+          : 'Browser storage full — export your trips to JSON or delete an older trip.',
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trips]);
 
   useEffect(() => {
     saveActiveTripId(activeTripId);
-  }, [activeTripId]);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, [activeTripId, sharedTrip]);
 
   useEffect(() => {
     const onHash = () => {

@@ -37,7 +37,9 @@ export async function searchWikimediaPhotos(
       format: 'json',
       origin: '*',
     });
-    const res = await fetch(`https://commons.wikimedia.org/w/api.php?${params.toString()}`);
+    const res = await fetch(`https://commons.wikimedia.org/w/api.php?${params.toString()}`, {
+      signal: AbortSignal.timeout(6000),
+    });
     if (!res.ok) return [];
 
     const data = (await res.json()) as {

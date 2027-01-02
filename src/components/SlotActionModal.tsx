@@ -177,10 +177,45 @@ export function SlotActionModal({
             </div>
           ) : (
             <div className="stack-md">
+              {day.backups.length > 0 && (
+                <div className="stack-xs">
+                  <div className="text-xs font-bold text-muted" style={{ textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                    {lang === 'fr'
+                      ? 'Plans B déjà prévus (instantané · hors ligne)'
+                      : 'Ready-made Plan B backups (instant · offline)'}
+                  </div>
+                  {day.backups.map((bk) => (
+                    <div key={bk.id} className="slot-item" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div className="text-sm font-semibold">{bk.title}</div>
+                        {bk.description && <div className="text-xs text-secondary">{bk.description}</div>}
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        style={{ flexShrink: 0 }}
+                        onClick={() => {
+                          onReplaceSlot({
+                            id: slot.id,
+                            period: slot.period,
+                            title: bk.title,
+                            description: bk.description,
+                            mapsQuery: bk.mapsQuery || `${bk.title} ${trip.destination}`,
+                          });
+                          onClose();
+                        }}
+                      >
+                        {lang === 'fr' ? 'Utiliser' : 'Use'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <p className="text-sm text-secondary">
                 {lang === 'fr'
-                  ? `Kora propose 3 alternatives dans le secteur de ${day.baseName} (sans casser vos temps de trajet).`
-                  : `Kora suggests 3 replacements around ${day.baseName} (keeping travel times short).`}
+                  ? `Ou demande à Kora IA 3 nouvelles alternatives dans le secteur de ${day.baseName} :`
+                  : `Or ask Kora AI for 3 fresh alternatives around ${day.baseName}:`}
               </p>
 
               <div className="flex-row flex-wrap">

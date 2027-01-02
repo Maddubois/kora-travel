@@ -7,6 +7,7 @@ import {
   Globe,
   ImagePlus,
   MapPin,
+  Pencil,
   Phone,
   Plus,
   Sparkles,
@@ -49,6 +50,8 @@ export function DayCard({
   const [editingHeader, setEditingHeader] = useState(false);
   const [photoModalOpen, setPhotoModalOpen] = useState(false);
   const [addingSlot, setAddingSlot] = useState(false);
+  const [editingSlotId, setEditingSlotId] = useState<string | null>(null);
+  const [editSlotDraft, setEditSlotDraft] = useState<ActivitySlot | null>(null);
   const [addingMeal, setAddingMeal] = useState(false);
   const [addingBackup, setAddingBackup] = useState(false);
 
@@ -210,6 +213,7 @@ export function DayCard({
                   <button
                     type="button"
                     className="btn btn-danger btn-sm"
+                    aria-label={t('delete')}
                     onClick={() => {
                       if (window.confirm(t('deleteDayConfirm'))) onDeleteDay();
                     }}
@@ -261,92 +265,178 @@ export function DayCard({
             {day.slots.length === 0 ? (
               <p className="text-sm text-muted">{t('noSlots')}</p>
             ) : (
-              day.slots.map((slot, idx) => (
-                <div key={slot.id} className="slot-item">
-                  <div className="slot-header">
-                    <span className="slot-period">{slot.period}</span>
-                    <div className="flex-row flex-wrap">
-                      {slot.duration && (
-                        <span className="badge badge-neutral">
-                          <Clock size={11} />
-                          {slot.duration}
-                        </span>
+              day.slots.map((slot, idx) =>
+                editingSlotId === slot.id && editSlotDraft ? (
+                  <form
+                    key={slot.id}
+                    className="slot-item stack-xs"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!editSlotDraft.title.trim()) return;
+                      onUpdate({
+                        ...day,
+                        slots: day.slots.map((s) => (s.id === slot.id ? { ...editSlotDraft, title: editSlotDraft.title.trim() } : s)),
+                      });
+                      setEditingSlotId(null);
+                      setEditSlotDraft(null);
+                    }}
+                  >
+                    <div className="form-grid form-grid-2">
+                      <input
+                        className="input"
+                        placeholder={lang === 'fr' ? 'Moment (ex: Matin)' : 'Period (e.g. Morning)'}
+                        value={editSlotDraft.period}
+                        onChange={(e) => setEditSlotDraft({ ...editSlotDraft, period: e.target.value })}
+                      />
+                      <input
+                        className="input"
+                        placeholder={lang === 'fr' ? 'Durée (ex: 2h)' : 'Duration (e.g. 2h)'}
+                        value={editSlotDraft.duration || ''}
+                        onChange={(e) => setEditSlotDraft({ ...editSlotDraft, duration: e.target.value || undefined })}
+                      />
+                    </div>
+                    <input
+                      className="input"
+                      placeholder={lang === 'fr' ? 'Titre *' : 'Title *'}
+                      value={editSlotDraft.title}
+                      onChange={(e) => setEditSlotDraft({ ...editSlotDraft, title: e.target.value })}
+                      required
+                    />
+                    <textarea
+                      className="textarea"
+                      placeholder="Description"
+                      value={editSlotDraft.description}
+                      onChange={(e) => setEditSlotDraft({ ...editSlotDraft, description: e.target.value })}
+                    />
+                    <div className="form-grid form-grid-2">
+                      <input
+                        className="input"
+                        placeholder={lang === 'fr' ? 'Badge résa (optionnel)' : 'Booking badge (optional)'}
+                        value={editSlotDraft.bookingBadge || ''}
+                        onChange={(e) => setEditSlotDraft({ ...editSlotDraft, bookingBadge: e.target.value || undefined })}
+                      />
+                      <input
+                        className="input"
+                        placeholder="https://... (optionnel)"
+                        value={editSlotDraft.website || ''}
+                        onChange={(e) => setEditSlotDraft({ ...editSlotDraft, website: e.target.value || undefined })}
+                      />
+                    </div>
+                    <div className="flex-row" style={{ justifyContent: 'flex-end' }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => {
+                          setEditingSlotId(null);
+                          setEditSlotDraft(null);
+                        }}
+                      >
+                        {t('cancel')}
+                      </button>
+                      <button type="submit" className="btn btn-primary btn-sm">
+                        {t('save')}
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <div key={slot.id} className="slot-item">
+                    <div className="slot-header">
+                      <span className="slot-period">{slot.period}</span>
+                      <div className="flex-row flex-wrap">
+                        {slot.duration && (
+                          <span className="badge badge-neutral">
+                            <Clock size={11} />
+                            {slot.duration}
+                          </span>
+                        )}
+                        {slot.bookingBadge && (
+                          <span className="badge badge-warning">{slot.bookingBadge}</span>
+                        )}
+                      </div>
+                    </div>
+                    <h4 className="text-base">{slot.title}</h4>
+                    <p className="text-sm text-secondary">{slot.description}</p>
+                    <div className="flex-row flex-wrap" style={{ paddingTop: 2, gap: 6 }}>
+                      {slot.mapsQuery && (
+                        <a
+                          href={mapsSearchUrl(slot.mapsQuery)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn btn-secondary btn-sm"
+                        >
+                          <MapPin size={12} />
+                          {t('mapsBtn')}
+                        </a>
                       )}
-                      {slot.bookingBadge && (
-                        <span className="badge badge-warning">{slot.bookingBadge}</span>
+                      {slot.phone && (
+                        <a href={`tel:${slot.phone.replace(/\s+/g, '')}`} className="btn btn-secondary btn-sm">
+                          <Phone size={12} />
+                          {t('callBtn')}
+                        </a>
+                      )}
+                      {slot.website && (
+                        <a href={slot.website} target="_blank" rel="noopener noreferrer" className="btn btn-secondary btn-sm">
+                          <Globe size={12} />
+                          {t('webBtn')}
+                        </a>
+                      )}
+                      {onSlotAction && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm no-print"
+                            onClick={() => onSlotAction(slot, 'move')}
+                            title={lang === 'fr' ? 'Déplacer vers un autre jour' : 'Move to another day'}
+                          >
+                            <ArrowLeftRight size={12} />
+                            {lang === 'fr' ? 'Déplacer' : 'Move'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm no-print"
+                            style={{ color: 'var(--primary)' }}
+                            onClick={() => onSlotAction(slot, 'replace')}
+                            title={lang === 'fr' ? 'Remplacer par un Plan B ou une idée IA' : 'Replace with Plan B or AI'}
+                          >
+                            <Sparkles size={12} />
+                            {lang === 'fr' ? 'Plan B / IA' : 'Plan B / AI'}
+                          </button>
+                        </>
+                      )}
+                      {editMode && (
+                        <div className="flex-row" style={{ marginLeft: 'auto', gap: 4 }}>
+                          <button
+                            type="button"
+                            className="btn-icon btn-icon-sm"
+                            aria-label={t('edit')}
+                            onClick={() => {
+                              setEditingSlotId(slot.id);
+                              setEditSlotDraft({ ...slot });
+                            }}
+                          >
+                            <Pencil size={13} />
+                          </button>
+                          <button type="button" className="btn-icon btn-icon-sm" disabled={idx === 0} onClick={() => moveSlot(idx, -1)} aria-label="Monter">
+                            <ChevronUp size={15} />
+                          </button>
+                          <button type="button" className="btn-icon btn-icon-sm" disabled={idx === day.slots.length - 1} onClick={() => moveSlot(idx, 1)} aria-label="Descendre">
+                            <ChevronDown size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-icon btn-icon-sm"
+                            style={{ color: 'var(--danger)' }}
+                            aria-label={t('delete')}
+                            onClick={() => onUpdate({ ...day, slots: day.slots.filter((s) => s.id !== slot.id) })}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
                       )}
                     </div>
                   </div>
-                  <h4 className="text-base">{slot.title}</h4>
-                  <p className="text-sm text-secondary">{slot.description}</p>
-                  <div className="flex-row flex-wrap" style={{ paddingTop: 2 }}>
-                    {slot.mapsQuery && (
-                      <a
-                        href={mapsSearchUrl(slot.mapsQuery)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="btn btn-secondary btn-sm"
-                      >
-                        <MapPin size={12} />
-                        {t('mapsBtn')}
-                      </a>
-                    )}
-                    {slot.phone && (
-                      <a href={`tel:${slot.phone.replace(/\s+/g, '')}`} className="btn btn-secondary btn-sm">
-                        <Phone size={12} />
-                        {t('callBtn')}
-                      </a>
-                    )}
-                    {slot.website && (
-                      <a href={slot.website} target="_blank" rel="noopener noreferrer" className="btn btn-secondary btn-sm">
-                        <Globe size={12} />
-                        {t('webBtn')}
-                      </a>
-                    )}
-                    {onSlotAction && (
-                      <>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm no-print"
-                          onClick={() => onSlotAction(slot, 'move')}
-                          title={lang === 'fr' ? 'Déplacer vers un autre jour' : 'Move to another day'}
-                        >
-                          <ArrowLeftRight size={12} />
-                          {lang === 'fr' ? 'Déplacer' : 'Move'}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm no-print"
-                          style={{ color: 'var(--primary)' }}
-                          onClick={() => onSlotAction(slot, 'replace')}
-                          title={lang === 'fr' ? 'Remplacer par une idée IA (ex. mauvais temps)' : 'AI replace (e.g. bad weather)'}
-                        >
-                          <Sparkles size={12} />
-                          {lang === 'fr' ? 'Remplacer (IA)' : 'AI Replace'}
-                        </button>
-                      </>
-                    )}
-                    {editMode && (
-                      <div className="flex-row" style={{ marginLeft: 'auto' }}>
-                        <button type="button" className="btn-icon btn-icon-sm" disabled={idx === 0} onClick={() => moveSlot(idx, -1)}>
-                          <ChevronUp size={15} />
-                        </button>
-                        <button type="button" className="btn-icon btn-icon-sm" disabled={idx === day.slots.length - 1} onClick={() => moveSlot(idx, 1)}>
-                          <ChevronDown size={15} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-icon btn-icon-sm"
-                          style={{ color: 'var(--danger)' }}
-                          onClick={() => onUpdate({ ...day, slots: day.slots.filter((s) => s.id !== slot.id) })}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ))
+                ),
+              )
             )}
 
             {editMode && (

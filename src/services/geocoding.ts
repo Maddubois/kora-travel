@@ -1,12 +1,26 @@
 import type { GeocodedPlace, TransportMode } from '../types/trip';
 
-export async function searchPlaces(query: string, lang: 'fr' | 'en' = 'fr'): Promise<GeocodedPlace[]> {
+function combineSignal(external?: AbortSignal, timeoutMs = 6000): AbortSignal {
+  const timeoutSig = AbortSignal.timeout(timeoutMs);
+  if (!external) return timeoutSig;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([external, timeoutSig]);
+  }
+  return external;
+}
+
+export async function searchPlaces(
+  query: string,
+  lang: 'fr' | 'en' = 'fr',
+  signal?: AbortSignal,
+): Promise<GeocodedPlace[]> {
   const clean = query.trim();
   if (clean.length < 2) return [];
+  if (signal?.aborted) return [];
 
   try {
     const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(clean)}&count=6&language=${lang}&format=json`;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: combineSignal(signal, 6000) });
     if (res.ok) {
       const data = (await res.json()) as {
         results?: Array<{
@@ -31,12 +45,15 @@ export async function searchPlaces(query: string, lang: 'fr' | 'en' = 'fr'): Pro
       }
     }
   } catch {
+    if (signal?.aborted) return [];
     // fall through to Nominatim
   }
 
+  if (signal?.aborted) return [];
+
   try {
     const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(clean)}&format=json&limit=5&accept-language=${lang}`;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: combineSignal(signal, 6000) });
     if (res.ok) {
       const rows = (await res.json()) as Array<{
         display_name: string;
@@ -44,12 +61,14 @@ export async function searchPlaces(query: string, lang: 'fr' | 'en' = 'fr'): Pro
         lat: string;
         lon: string;
       }>;
-      return rows.map((r) => ({
-        name: r.name || r.display_name.split(',')[0].trim(),
-        lat: Number(r.lat),
-        lng: Number(r.lon),
-        displayName: r.display_name,
-      }));
+      return rows
+        .map((r) => ({
+          name: r.name || r.display_name.split(',')[0].trim(),
+          lat: Number(r.lat),
+          lng: Number(r.lon),
+          displayName: r.display_name,
+        }))
+        .filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lng));
     }
   } catch {
     // return empty

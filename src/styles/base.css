@@ -113,7 +113,7 @@ p {
   width: 100%;
   max-width: var(--max-width);
   margin: 0 auto;
-  padding: 20px 16px calc(var(--bottom-nav-height) + var(--safe-bottom) + 28px);
+  padding: 20px 16px calc(var(--bottom-nav-height) + var(--safe-bottom) + 44px);
   flex: 1;
 }
 
@@ -126,7 +126,7 @@ p {
 .app-footer {
   max-width: var(--max-width);
   margin: 0 auto;
-  padding: 18px 20px calc(var(--bottom-nav-height) + var(--safe-bottom) + 24px);
+  padding: 18px 20px calc(var(--bottom-nav-height) + var(--safe-bottom) + 52px);
   text-align: center;
   font-size: 0.78rem;
   color: var(--ink-muted);

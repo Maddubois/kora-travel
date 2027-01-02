@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Copy, Download, Share2, ShieldCheck, X } from 'lucide-react';
+import { CalendarPlus, Copy, Download, Share2, ShieldCheck, X } from 'lucide-react';
 import type { Trip } from '../types/trip';
 import { encodeTripToUrl, exportTripJson, shareTripNative } from '../services/share';
+import { exportTripIcs } from '../services/calendar';
 import { useI18n } from '../i18n/useI18n';
 
 interface ShareModalProps {
@@ -86,6 +87,17 @@ export function ShareModal({ trip, onClose, onToast }: ShareModalProps) {
             <button type="button" className="btn btn-secondary" onClick={handleNative}>
               <Share2 size={15} />
               {t('nativeShare')}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                exportTripIcs(trip, lang);
+                onToast(lang === 'fr' ? 'Calendrier .ics téléchargé !' : '.ics calendar downloaded!');
+              }}
+            >
+              <CalendarPlus size={15} />
+              {lang === 'fr' ? 'Calendrier (.ics)' : 'Calendar (.ics)'}
             </button>
             <button
               type="button"

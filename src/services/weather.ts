@@ -39,99 +39,163 @@ function addDaysIso(isoDate: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+function clampLeapDay(isoDate: string): string {
+  return isoDate.endsWith('-02-29') ? `${isoDate.slice(0, 5)}02-28` : isoDate;
+}
+
 function shiftYearIso(isoDate: string, yearDelta: number): string {
-  const d = new Date(`${isoDate}T12:00:00Z`);
+  const safe = clampLeapDay(isoDate);
+  const d = new Date(`${safe}T12:00:00Z`);
   d.setUTCFullYear(d.getUTCFullYear() + yearDelta);
   return d.toISOString().slice(0, 10);
 }
 
+interface DailyWeatherEntry {
+  icon: string;
+  tempMax: number;
+  tempMin: number;
+  precipProb: number;
+  summary: string;
+  isSeasonalAverage: boolean;
+}
+
 interface DailyWeatherMap {
-  [isoDate: string]: {
-    icon: string;
-    tempMax: number;
-    tempMin: number;
-    precipProb: number;
-    summary: string;
-    isSeasonalAverage: boolean;
+  [isoDate: string]: DailyWeatherEntry;
+}
+
+interface OpenMeteoResponse {
+  daily?: {
+    time: string[];
+    weather_code: number[];
+    temperature_2m_max: number[];
+    temperature_2m_min: number[];
+    precipitation_probability_max?: number[];
+    precipitation_sum?: number[];
+  };
+}
+
+async function fetchOpenMeteoRange(
+  apiBase: string,
+  lat: number,
+  lng: number,
+  queryStart: string,
+  queryEnd: string,
+  precipField: string,
+): Promise<OpenMeteoResponse> {
+  const url = `${apiBase}?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}&daily=weather_code,temperature_2m_max,temperature_2m_min,${precipField}&timezone=auto&start_date=${queryStart}&end_date=${queryEnd}`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  if (!res.ok) {
+    throw new Error(`Open-Meteo HTTP ${res.status}`);
+  }
+  return (await res.json()) as OpenMeteoResponse;
+}
+
+function parseDailyEntry(
+  data: NonNullable<OpenMeteoResponse['daily']>,
+  idx: number,
+  lang: 'fr' | 'en',
+  isSeasonalAverage: boolean,
+): DailyWeatherEntry {
+  const wmo = decodeWmo(data.weather_code[idx] ?? 2, lang);
+  const tMax = Math.round(data.temperature_2m_max[idx] ?? 18);
+  const tMin = Math.round(data.temperature_2m_min[idx] ?? 12);
+  let precipProb = 20;
+  if (data.precipitation_probability_max) {
+    precipProb = Math.round(data.precipitation_probability_max[idx] ?? 0);
+  } else if (data.precipitation_sum) {
+    const mm = data.precipitation_sum[idx] ?? 0;
+    precipProb = mm >= 8 ? 80 : mm >= 3 ? 55 : mm >= 0.5 ? 30 : 10;
+  }
+  return {
+    icon: wmo.icon,
+    tempMax: tMax,
+    tempMin: tMin,
+    precipProb,
+    summary: wmo.summary,
+    isSeasonalAverage,
   };
 }
 
 async function fetchBaseDailyWeather(
   lat: number,
   lng: number,
-  startDate: string,
-  endDate: string,
+  dates: string[],
   lang: 'fr' | 'en',
 ): Promise<DailyWeatherMap> {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+    return {};
+  }
+
+  const startDate = dates[0];
+  const endDate = dates[dates.length - 1];
   const todayIso = new Date().toISOString().slice(0, 10);
   const maxForecastIso = addDaysIso(todayIso, 15);
-  const useForecast = startDate >= todayIso && endDate <= maxForecastIso;
-
-  let queryStart = startDate;
-  let queryEnd = endDate;
-  let isSeasonalAverage = false;
-  let apiBase = 'https://api.open-meteo.com/v1/forecast';
-  let precipField = 'precipitation_probability_max';
-
-  if (!useForecast) {
-    // Shift into prior completed year for reliable seasonal baseline
-    const lastYearStart = shiftYearIso(startDate, -1);
-    const lastYearEnd = shiftYearIso(endDate, -1);
-    const cutoff = addDaysIso(todayIso, -5);
-    if (lastYearEnd <= cutoff) {
-      queryStart = lastYearStart;
-      queryEnd = lastYearEnd;
-    } else {
-      queryStart = shiftYearIso(startDate, -2);
-      queryEnd = shiftYearIso(endDate, -2);
-    }
-    apiBase = 'https://archive-api.open-meteo.com/v1/archive';
-    precipField = 'precipitation_sum';
-    isSeasonalAverage = true;
-  }
-
-  const url = `${apiBase}?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}&daily=weather_code,temperature_2m_max,temperature_2m_min,${precipField}&timezone=auto&start_date=${queryStart}&end_date=${queryEnd}`;
-  const res = await fetch(url);
-  if (!res.ok) {
-    throw new Error(`Open-Meteo HTTP ${res.status}`);
-  }
-
-  const data = (await res.json()) as {
-    daily?: {
-      time: string[];
-      weather_code: number[];
-      temperature_2m_max: number[];
-      temperature_2m_min: number[];
-      precipitation_probability_max?: number[];
-      precipitation_sum?: number[];
-    };
-  };
-
   const map: DailyWeatherMap = {};
-  if (!data.daily) return map;
 
-  const times = data.daily.time;
-  for (let i = 0; i < times.length; i++) {
-    const targetDate = addDaysIso(startDate, i);
-    const wmo = decodeWmo(data.daily.weather_code[i] ?? 2, lang);
-    const tMax = Math.round(data.daily.temperature_2m_max[i] ?? 18);
-    const tMin = Math.round(data.daily.temperature_2m_min[i] ?? 12);
-    let precipProb = 20;
-    if (data.daily.precipitation_probability_max) {
-      precipProb = Math.round(data.daily.precipitation_probability_max[i] ?? 0);
-    } else if (data.daily.precipitation_sum) {
-      const mm = data.daily.precipitation_sum[i] ?? 0;
-      precipProb = mm >= 8 ? 80 : mm >= 3 ? 55 : mm >= 0.5 ? 30 : 10;
+  // 1. Live forecast for any portion overlapping [todayIso, maxForecastIso] (covers in-progress & upcoming trips)
+  const liveStart = startDate > todayIso ? startDate : todayIso;
+  const liveEnd = endDate < maxForecastIso ? endDate : maxForecastIso;
+  let fetchedAny = false;
+
+  if (liveStart <= liveEnd) {
+    const data = await fetchOpenMeteoRange(
+      'https://api.open-meteo.com/v1/forecast',
+      lat,
+      lng,
+      liveStart,
+      liveEnd,
+      'precipitation_probability_max',
+    );
+    if (data.daily) {
+      fetchedAny = true;
+      for (let i = 0; i < data.daily.time.length; i++) {
+        map[data.daily.time[i]] = parseDailyEntry(data.daily, i, lang, false);
+      }
+    }
+  }
+
+  // 2. Seasonal archive baseline for any remaining dates outside live forecast window
+  const missingDates = dates.filter((d) => !map[d]);
+  if (missingDates.length > 0) {
+    const cutoff = addDaysIso(todayIso, -5);
+    const missStart = missingDates[0];
+    const missEnd = missingDates[missingDates.length - 1];
+    let shift = -1;
+    let queryStart = shiftYearIso(missStart, shift);
+    let queryEnd = shiftYearIso(missEnd, shift);
+    while (queryEnd > cutoff && shift > -10) {
+      shift -= 1;
+      queryStart = shiftYearIso(missStart, shift);
+      queryEnd = shiftYearIso(missEnd, shift);
     }
 
-    map[targetDate] = {
-      icon: wmo.icon,
-      tempMax: tMax,
-      tempMin: tMin,
-      precipProb,
-      summary: wmo.summary,
-      isSeasonalAverage,
-    };
+    const data = await fetchOpenMeteoRange(
+      'https://archive-api.open-meteo.com/v1/archive',
+      lat,
+      lng,
+      queryStart,
+      queryEnd,
+      'precipitation_sum',
+    );
+    if (data.daily) {
+      fetchedAny = true;
+      const byMonthDay = new Map<string, DailyWeatherEntry>();
+      for (let i = 0; i < data.daily.time.length; i++) {
+        const md = data.daily.time[i].slice(5); // MM-DD
+        byMonthDay.set(md, parseDailyEntry(data.daily, i, lang, true));
+      }
+      for (const target of missingDates) {
+        const md = clampLeapDay(target).slice(5);
+        const match = byMonthDay.get(md);
+        if (match) {
+          map[target] = match;
+        }
+      }
+    }
+  }
+
+  if (!fetchedAny) {
+    throw new Error('No weather data returned');
   }
 
   return map;
@@ -144,21 +208,25 @@ export async function fetchTripWeather(
 ): Promise<TripDay[]> {
   if (!bases.length || !days.length) return days;
 
-  const sortedDates = [...days].map((d) => d.date).filter(Boolean).sort();
+  const sortedDates = Array.from(new Set(days.map((d) => d.date).filter(Boolean))).sort();
   if (!sortedDates.length) return days;
-  const startDate = sortedDates[0];
-  const endDate = sortedDates[sortedDates.length - 1];
 
+  let succeededBases = 0;
   const baseWeatherResults = await Promise.all(
     bases.map(async (b) => {
       try {
-        const w = await fetchBaseDailyWeather(b.lat, b.lng, startDate, endDate, lang);
+        const w = await fetchBaseDailyWeather(b.lat, b.lng, sortedDates, lang);
+        if (Object.keys(w).length > 0) succeededBases += 1;
         return [b.id, w] as const;
       } catch {
         return [b.id, {} as DailyWeatherMap] as const;
       }
     }),
   );
+
+  if (succeededBases === 0) {
+    throw new Error('Unable to fetch weather for any base');
+  }
 
   const byBaseId = new Map<string, DailyWeatherMap>(baseWeatherResults);
   const fallbackBaseId = bases[0].id;

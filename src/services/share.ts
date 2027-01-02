@@ -18,6 +18,7 @@ export function sanitizeTripForShare(trip: Trip, includePrivateInfo: boolean): T
   }));
 
   if (!includePrivateInfo) {
+    delete clone.expenses;
     clone.bases = clone.bases.map((b) => ({
       ...b,
       privateAddress: undefined,

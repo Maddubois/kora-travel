@@ -174,6 +174,16 @@ export interface PracticalTip {
   content: string;
 }
 
+export type ExpenseCategory = 'food' | 'lodging' | 'transport' | 'activity' | 'other';
+
+export interface TripExpense {
+  id: string;
+  amount: number;
+  label: string;
+  category: ExpenseCategory;
+  date: string; // YYYY-MM-DD
+}
+
 export interface Trip {
   id: string;
   title: string;
@@ -190,6 +200,7 @@ export interface Trip {
   totalBudget?: number;
   foodBudget?: FoodBudget;
   budgetAssessment?: BudgetAssessment;
+  expenses?: TripExpense[];
   heroImageUrl: string;
   heroImageCaption?: string;
   bases: BaseAccommodation[];

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  CalendarPlus,
   CheckCircle2,
   ExternalLink,
   Loader2,
@@ -12,7 +13,9 @@ import {
 import type { AISettings, ChecklistCategory, Trip } from '../types/trip';
 import { uid } from '../types/trip';
 import { enhanceTripWithAI, isAIConfigured } from '../services/aiPlanner';
+import { exportTripIcs } from '../services/calendar';
 import { useI18n } from '../i18n/useI18n';
+import { BudgetTracker } from './BudgetTracker';
 
 interface PracticalViewProps {
   trip: Trip;
@@ -81,6 +84,9 @@ export function PracticalView({
 
   return (
     <div className="stack-lg animate-in">
+      {/* Quick Expense Tracker */}
+      <BudgetTracker trip={trip} onUpdateTrip={onUpdateTrip} onToast={onToast} />
+
       {/* Weather Comparison Across Bases */}
       <div className="card card-pad stack-sm">
         <div className="flex-between flex-wrap">
@@ -88,10 +94,21 @@ export function PracticalView({
             <h2 className="section-title">{t('weatherCompareTitle')}</h2>
             <p className="text-xs text-muted">{t('weatherCompareSub')}</p>
           </div>
-          <div className="flex-row">
+          <div className="flex-row flex-wrap">
             <button type="button" className="btn btn-secondary btn-sm" onClick={onRefreshWeather} disabled={refreshingWeather}>
               <RefreshCw size={14} className={refreshingWeather ? 'spin' : undefined} />
               {t('refreshWeather')}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm no-print"
+              onClick={() => {
+                exportTripIcs(trip, lang);
+                onToast(lang === 'fr' ? 'Calendrier .ics téléchargé !' : '.ics calendar downloaded!');
+              }}
+            >
+              <CalendarPlus size={14} />
+              {lang === 'fr' ? 'Calendrier (.ics)' : 'Calendar (.ics)'}
             </button>
             <button type="button" className="btn btn-secondary btn-sm no-print" onClick={() => window.print()}>
               <Printer size={14} />

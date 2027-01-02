@@ -62,17 +62,35 @@ function checkRateLimit(ip: string): { allowed: boolean; remaining: number; limi
   return { allowed: true, remaining: Math.max(0, limit - existing.count), limit };
 }
 
+const MAX_BODY_BYTES = 64 * 1024;
+
+function refundRateLimit(ip: string): void {
+  const existing = ipBuckets.get(ip);
+  if (existing && existing.count > 0) {
+    existing.count -= 1;
+  }
+}
+
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   const existing = (req as IncomingMessage & { body?: unknown }).body;
   if (existing && typeof existing === 'object') {
     return existing as Record<string, unknown>;
   }
   if (typeof existing === 'string' && existing.trim()) {
+    if (Buffer.byteLength(existing, 'utf8') > MAX_BODY_BYTES) {
+      throw new Error('Request body too large');
+    }
     return JSON.parse(existing) as Record<string, unknown>;
   }
   const chunks: Buffer[] = [];
+  let totalBytes = 0;
   for await (const chunk of req) {
-    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+    totalBytes += buf.length;
+    if (totalBytes > MAX_BODY_BYTES) {
+      throw new Error('Request body too large');
+    }
+    chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString('utf8');
   return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
@@ -137,7 +155,22 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     );
   }
 
-  // Enforce per-IP daily safety cap
+  let body: Record<string, unknown>;
+  try {
+    body = await readJsonBody(req);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Invalid JSON body';
+    return sendJson(res, msg.includes('too large') ? 413 : 400, { error: msg }, corsOrigin);
+  }
+
+  const systemPrompt = typeof body.systemPrompt === 'string' ? body.systemPrompt : '';
+  const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+
+  if (!prompt.trim() || prompt.length > MAX_PROMPT_CHARS || systemPrompt.length > MAX_PROMPT_CHARS) {
+    return sendJson(res, 400, { error: 'Invalid or oversized prompt' }, corsOrigin);
+  }
+
+  // Enforce per-IP daily safety cap only after validating payload
   const ip = getClientIp(req);
   const quota = checkRateLimit(ip);
   res.setHeader('X-RateLimit-Limit', String(quota.limit));
@@ -155,20 +188,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   }
 
   try {
-    const body = await readJsonBody(req);
-    const systemPrompt = typeof body.systemPrompt === 'string' ? body.systemPrompt : '';
-    const prompt = typeof body.prompt === 'string' ? body.prompt : '';
-
-    if (!prompt.trim() || prompt.length > MAX_PROMPT_CHARS || systemPrompt.length > MAX_PROMPT_CHARS) {
-      return sendJson(res, 400, { error: 'Invalid or oversized prompt' }, corsOrigin);
-    }
-
     const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
     const upstream = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(50_000),
         body: JSON.stringify({
           system_instruction: { parts: [{ text: systemPrompt }] },
           contents: [{ role: 'user', parts: [{ text: prompt }] }],
@@ -181,16 +207,29 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       },
     );
 
-    const data = (await upstream.json()) as {
+    const rawText = await upstream.text();
+    let data: {
       error?: { message?: string };
       candidates?: Array<{
         content?: {
           parts?: Array<{ text?: string; thought?: boolean }>;
         };
       }>;
-    };
+    } = {};
+    try {
+      data = rawText ? (JSON.parse(rawText) as typeof data) : {};
+    } catch {
+      if (upstream.status >= 500) refundRateLimit(ip);
+      return sendJson(
+        res,
+        502,
+        { error: `Gemini returned non-JSON response (HTTP ${upstream.status})` },
+        corsOrigin,
+      );
+    }
 
     if (!upstream.ok) {
+      if (upstream.status >= 500) refundRateLimit(ip);
       return sendJson(
         res,
         502,
@@ -205,14 +244,16 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       parts.map((p) => p.text ?? '').join('');
 
     if (!text.trim()) {
+      refundRateLimit(ip);
       return sendJson(res, 502, { error: 'Empty response from Gemini' }, corsOrigin);
     }
 
     return sendJson(res, 200, { text }, corsOrigin);
   } catch (err) {
+    refundRateLimit(ip);
     return sendJson(
       res,
-      500,
+      502,
       { error: err instanceof Error ? err.message : 'Server error' },
       corsOrigin,
     );

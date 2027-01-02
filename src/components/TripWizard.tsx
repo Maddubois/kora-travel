@@ -4,7 +4,7 @@ import type { AISettings, FoodBudget, GeocodedPlace, TransportMode, Trip, TripPa
 import { uid } from '../types/trip';
 import { searchPlaces } from '../services/geocoding';
 import { createBlankTrip, generateDiscoveryTrip } from '../services/discoveryPlanner';
-import { generateAITrip, isAIConfigured, runTripInterviewTurn, type InterviewMessage } from '../services/aiPlanner';
+import { generateAITrip, isAIConfigured, isValidIsoDate, runTripInterviewTurn, type InterviewMessage } from '../services/aiPlanner';
 import { useI18n } from '../i18n/useI18n';
 import type { TranslationKey } from '../i18n/translations';
 
@@ -126,6 +126,11 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
   const voiceRestartTimerRef = useRef<number | null>(null);
   const committedVoiceTextRef = useRef('');
   const sessionVoiceTextRef = useRef('');
+  const genAbortRef = useRef<AbortController | null>(null);
+  const destAbortRef = useRef<AbortController | null>(null);
+  const destTimerRef = useRef<number | null>(null);
+  const baseAbortMapRef = useRef<Record<string, AbortController>>({});
+  const baseTimerMapRef = useRef<Record<string, number>>({});
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const stopVoice = () => {
@@ -150,6 +155,11 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
   useEffect(() => {
     return () => {
       stopVoice();
+      genAbortRef.current?.abort();
+      destAbortRef.current?.abort();
+      if (destTimerRef.current !== null) window.clearTimeout(destTimerRef.current);
+      Object.values(baseAbortMapRef.current).forEach((c) => c.abort());
+      Object.values(baseTimerMapRef.current).forEach((id) => window.clearTimeout(id));
     };
   }, []);
 
@@ -327,14 +337,14 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
       if (ex.destination) setDestination(ex.destination);
       if (ex.country) setCountry(ex.country);
       if (ex.title) setTitle(ex.title);
-      if (ex.startDate) {
+      if (isValidIsoDate(ex.startDate)) {
         setStartDate(ex.startDate);
-        if (ex.endDate && ex.endDate >= ex.startDate) {
+        if (isValidIsoDate(ex.endDate) && ex.endDate >= ex.startDate) {
           setEndDate(ex.endDate);
         } else if (endDate < ex.startDate) {
           setEndDate(ex.startDate);
         }
-      } else if (ex.endDate && ex.endDate >= startDate) {
+      } else if (isValidIsoDate(ex.endDate) && ex.endDate >= startDate) {
         setEndDate(ex.endDate);
       }
       if (ex.transportMode) setTransportMode(ex.transportMode);
@@ -352,8 +362,8 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
             id: uid('base'),
             name: b.name,
             areaLabel: b.areaLabel || ex.destination || destination,
-            checkIn: b.checkIn || ex.startDate || startDate,
-            checkOut: b.checkOut || ex.endDate || endDate,
+            checkIn: isValidIsoDate(b.checkIn) ? b.checkIn : isValidIsoDate(ex.startDate) ? ex.startDate : startDate,
+            checkOut: isValidIsoDate(b.checkOut) ? b.checkOut : isValidIsoDate(ex.endDate) ? ex.endDate : endDate,
           })),
         );
         if (ex.letAiChooseBases === false) setLetAiChooseBases(false);
@@ -372,17 +382,27 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
     }
   };
 
-  const handleDestChange = async (val: string) => {
+  const handleDestChange = (val: string) => {
     setDestination(val);
-    if (val.trim().length >= 2) {
-      const hits = await searchPlaces(val, lang);
-      setDestSuggestions(hits);
-    } else {
+    if (destTimerRef.current !== null) window.clearTimeout(destTimerRef.current);
+    destAbortRef.current?.abort();
+    if (val.trim().length < 2) {
       setDestSuggestions([]);
+      return;
     }
+    destTimerRef.current = window.setTimeout(async () => {
+      const ctrl = new AbortController();
+      destAbortRef.current = ctrl;
+      const hits = await searchPlaces(val, lang, ctrl.signal);
+      if (!ctrl.signal.aborted) {
+        setDestSuggestions(hits);
+      }
+    }, 260);
   };
 
   const handlePickDest = (place: GeocodedPlace) => {
+    if (destTimerRef.current !== null) window.clearTimeout(destTimerRef.current);
+    destAbortRef.current?.abort();
     setDestination(place.name);
     setCountry(place.country || '');
     if (!title.trim()) {
@@ -391,14 +411,22 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
     setDestSuggestions([]);
   };
 
-  const handleBaseNameChange = async (id: string, val: string) => {
+  const handleBaseNameChange = (id: string, val: string) => {
     setBases((prev) => prev.map((b) => (b.id === id ? { ...b, name: val, lat: undefined, lng: undefined } : b)));
-    if (val.trim().length >= 2) {
-      const hits = await searchPlaces(`${val} ${destination}`.trim(), lang);
-      setBaseSuggestions((prev) => ({ ...prev, [id]: hits }));
-    } else {
+    if (baseTimerMapRef.current[id] !== undefined) window.clearTimeout(baseTimerMapRef.current[id]);
+    baseAbortMapRef.current[id]?.abort();
+    if (val.trim().length < 2) {
       setBaseSuggestions((prev) => ({ ...prev, [id]: [] }));
+      return;
     }
+    baseTimerMapRef.current[id] = window.setTimeout(async () => {
+      const ctrl = new AbortController();
+      baseAbortMapRef.current[id] = ctrl;
+      const hits = await searchPlaces(`${val} ${destination}`.trim(), lang, ctrl.signal);
+      if (!ctrl.signal.aborted) {
+        setBaseSuggestions((prev) => ({ ...prev, [id]: hits }));
+      }
+    }, 260);
   };
 
   const toggleInterest = (id: string) => {
@@ -447,26 +475,40 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
     };
   };
 
+  const handleCancelGenerate = () => {
+    genAbortRef.current?.abort();
+    genAbortRef.current = null;
+    setGenerating(false);
+    setProgressKey('');
+  };
+
   const handleGenerate = async () => {
     setErrorMsg('');
     if (!destination.trim()) {
       setErrorMsg(t('wizardValidationDest'));
       return;
     }
+    const ctrl = new AbortController();
+    genAbortRef.current = ctrl;
     setGenerating(true);
     try {
       const input = buildWizardInput();
       const trip = aiReady
-        ? await generateAITrip(input, aiSettings, (k) => setProgressKey(k))
+        ? await generateAITrip(input, aiSettings, (k) => setProgressKey(k), ctrl.signal)
         : await generateDiscoveryTrip(input, (k) => setProgressKey(k));
+      if (ctrl.signal.aborted) return;
       onCreated(trip);
       onClose();
     } catch (err) {
+      if (ctrl.signal.aborted) return;
       const msg = err instanceof Error ? err.message : 'Generation error';
       setErrorMsg(msg);
       onToast(msg);
     } finally {
-      setGenerating(false);
+      if (genAbortRef.current === ctrl) {
+        genAbortRef.current = null;
+        setGenerating(false);
+      }
     }
   };
 
@@ -509,6 +551,10 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
       const trip = createBlankTrip(input, resolvedBases);
       onCreated(trip);
       onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Creation error';
+      setErrorMsg(msg);
+      onToast(msg);
     } finally {
       setGenerating(false);
     }
@@ -571,42 +617,73 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
               <p className="text-sm text-muted">
                 {destination} · {startDate} → {endDate}
               </p>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={handleCancelGenerate}>
+                {t('cancel')}
+              </button>
             </div>
           ) : mode === 'assistant' ? (
             <div className="stack-md">
-              {/* Live extracted summary strip */}
+              {/* Live extracted summary strip (click any pill to edit directly) */}
               <div className="draft-summary-strip">
-                <span className={`badge ${destination ? 'badge-primary' : 'badge-neutral'}`}>
+                <button
+                  type="button"
+                  className={`badge ${destination ? 'badge-primary' : 'badge-neutral'}`}
+                  style={{ cursor: 'pointer', border: 'none' }}
+                  onClick={() => {
+                    setStep(1);
+                    setMode('form');
+                  }}
+                >
                   📍 {destination || (lang === 'fr' ? 'Destination à définir' : 'Destination TBD')}
-                </span>
-                <span className="badge badge-neutral">
+                </button>
+                <button
+                  type="button"
+                  className="badge badge-neutral"
+                  style={{ cursor: 'pointer', border: 'none' }}
+                  onClick={() => {
+                    setStep(1);
+                    setMode('form');
+                  }}
+                >
                   📅 {startDate} → {endDate}
-                </span>
-                <span className="badge badge-neutral">
+                </button>
+                <button
+                  type="button"
+                  className="badge badge-neutral"
+                  style={{ cursor: 'pointer', border: 'none' }}
+                  onClick={() => {
+                    setStep(2);
+                    setMode('form');
+                  }}
+                >
                   🏡{' '}
                   {letAiChooseBases || bases.length === 0
                     ? lang === 'fr' ? 'Bases choisies par l’IA' : 'AI picks best bases'
                     : bases.map((b) => b.name).join(' · ')}
-                </span>
-                <span className="badge badge-neutral">⚡ {paceLabel(pace)}</span>
-                <span className="badge badge-neutral">
-                  👥 {travelersCount} {lang === 'fr' ? (travelersCount > 1 ? 'pers.' : 'pers.') : 'pax'}
-                </span>
-                <span className="badge badge-neutral">
-                  🍽️{' '}
-                  {foodBudget === 'budget'
-                    ? lang === 'fr' ? '€ Repas éco' : '€ Budget food'
-                    : foodBudget === 'gourmet'
-                      ? lang === 'fr' ? '€€€ Gastro' : '€€€ Gourmet'
-                      : lang === 'fr' ? '€€ Local / modéré' : '€€ Local / moderate'}
-                </span>
+                </button>
+                <button
+                  type="button"
+                  className="badge badge-neutral"
+                  style={{ cursor: 'pointer', border: 'none' }}
+                  onClick={() => {
+                    setStep(3);
+                    setMode('form');
+                  }}
+                >
+                  ⚡ {paceLabel(pace)} · 👥 {travelersCount}
+                </button>
                 {Number(totalBudget) > 0 && (
-                  <span className="badge badge-accent">💰 {totalBudget} €</span>
-                )}
-                {optimizeTravelTime && (
-                  <span className="badge badge-primary">
-                    🚗 {lang === 'fr' ? 'Trajets optimisés' : 'Optimized routes'}
-                  </span>
+                  <button
+                    type="button"
+                    className="badge badge-accent"
+                    style={{ cursor: 'pointer', border: 'none' }}
+                    onClick={() => {
+                      setStep(3);
+                      setMode('form');
+                    }}
+                  >
+                    💰 {totalBudget} €
+                  </button>
                 )}
               </div>
 
@@ -1117,15 +1194,17 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
                   {t('prevStep')}
                 </button>
               )}
-              {mode === 'assistant' && (
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setMode('form')}>
-                  {lang === 'fr' ? 'Ajuster dans le formulaire' : 'Fine-tune in form'}
-                </button>
+              {mode === 'assistant' && !destination.trim() && !readyToGenerate && (
+                <span className="text-xs text-muted">
+                  {lang === 'fr'
+                    ? 'Indique d’abord ta destination au micro ou par écrit.'
+                    : 'Tell me your destination first by voice or text.'}
+                </span>
               )}
             </div>
             <div className="flex-row flex-wrap">
               {mode === 'form' && step === 3 && (
-                <button type="button" className="btn btn-secondary" onClick={() => void handleCreateManual()}>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => void handleCreateManual()}>
                   {t('createManualBtn')}
                 </button>
               )}

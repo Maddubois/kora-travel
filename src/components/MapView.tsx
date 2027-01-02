@@ -19,6 +19,18 @@ const PIN_COLORS: Record<MapPointType, string> = {
   backup: '#6b46c1',
 };
 
+function isValidCoord(lat: number, lng: number): boolean {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180 &&
+    !(lat === 0 && lng === 0)
+  );
+}
+
 export function MapView({ trip, editMode, onUpdatePoints }: MapViewProps) {
   const { t, lang } = useI18n();
   const mapElRef = useRef<HTMLDivElement | null>(null);
@@ -35,21 +47,28 @@ export function MapView({ trip, editMode, onUpdatePoints }: MapViewProps) {
     type: 'stop' as MapPointType,
     dayId: '',
     description: '',
-    lat: trip.bases[0]?.lat ?? 32.7,
-    lng: trip.bases[0]?.lng ?? -17.0,
+    lat: String(trip.bases[0]?.lat ?? 32.7),
+    lng: String(trip.bases[0]?.lng ?? -17.0),
   });
   const [geoQuery, setGeoQuery] = useState('');
   const [geoResults, setGeoResults] = useState<Array<{ name: string; displayName: string; lat: number; lng: number }>>([]);
+
+  useEffect(() => {
+    setSelectedPoint(trip.mapPoints[0] ?? null);
+    setActiveDay('all');
+  }, [trip.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Initialize Leaflet map lazily once container exists
   useEffect(() => {
     const container = mapElRef.current;
     if (!container || mapRef.current) return;
 
-    const initialCenter: [number, number] = trip.bases[0]
-      ? [trip.bases[0].lat, trip.bases[0].lng]
-      : trip.mapPoints[0]
-        ? [trip.mapPoints[0].lat, trip.mapPoints[0].lng]
+    const validBase = trip.bases.find((b) => isValidCoord(b.lat, b.lng));
+    const validPt = trip.mapPoints.find((p) => isValidCoord(p.lat, p.lng));
+    const initialCenter: [number, number] = validBase
+      ? [validBase.lat, validBase.lng]
+      : validPt
+        ? [validPt.lat, validPt.lng]
         : [46.2, 2.2];
 
     const map = L.map(container, { scrollWheelZoom: true }).setView(initialCenter, 10);
@@ -88,8 +107,8 @@ export function MapView({ trip, editMode, onUpdatePoints }: MapViewProps) {
       if (!editModeRef.current) return;
       setPinDraft((prev) => ({
         ...prev,
-        lat: Number(e.latlng.lat.toFixed(5)),
-        lng: Number(e.latlng.lng.toFixed(5)),
+        lat: e.latlng.lat.toFixed(5),
+        lng: e.latlng.lng.toFixed(5),
       }));
       setAddModalOpen(true);
     });
@@ -126,7 +145,7 @@ export function MapView({ trip, editMode, onUpdatePoints }: MapViewProps) {
     if (routeIds.length >= 2) {
       const coords = routeIds
         .map((id) => byId.get(id))
-        .filter((p): p is MapPoint => Boolean(p))
+        .filter((p): p is MapPoint => Boolean(p && isValidCoord(p.lat, p.lng)))
         .map((p) => [p.lat, p.lng] as [number, number]);
       if (coords.length >= 2) {
         L.polyline(coords, {
@@ -138,12 +157,13 @@ export function MapView({ trip, editMode, onUpdatePoints }: MapViewProps) {
       }
     }
 
-    const visiblePoints =
+    const visiblePoints = (
       activeDay === 'all'
         ? trip.mapPoints
         : trip.mapPoints.filter(
             (p) => p.type === 'base' || p.dayId === activeDay || routeIds.includes(p.id),
-          );
+          )
+    ).filter((p) => isValidCoord(p.lat, p.lng));
 
     const bounds: [number, number][] = [];
 
@@ -179,18 +199,20 @@ export function MapView({ trip, editMode, onUpdatePoints }: MapViewProps) {
 
   const handleAddPoint = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pinDraft.name.trim()) return;
+    const parsedLat = Number(pinDraft.lat);
+    const parsedLng = Number(pinDraft.lng);
+    if (!pinDraft.name.trim() || !isValidCoord(parsedLat, parsedLng)) return;
     const travelTimes: Record<string, string> = {};
     for (const b of trip.bases) {
-      travelTimes[b.id] = estimateTravelTime(b.lat, b.lng, pinDraft.lat, pinDraft.lng, trip.transportMode, lang);
+      travelTimes[b.id] = estimateTravelTime(b.lat, b.lng, parsedLat, parsedLng, trip.transportMode, lang);
     }
     const nextPt: MapPoint = {
       id: uid('pt'),
       name: pinDraft.name.trim(),
       type: pinDraft.type,
       dayId: pinDraft.dayId || undefined,
-      lat: Number(pinDraft.lat),
-      lng: Number(pinDraft.lng),
+      lat: parsedLat,
+      lng: parsedLng,
       description: pinDraft.description.trim(),
       mapsQuery: `${pinDraft.name.trim()} ${trip.destination}`,
       travelTimes,
@@ -287,8 +309,9 @@ export function MapView({ trip, editMode, onUpdatePoints }: MapViewProps) {
                       className="btn-icon btn-icon-sm"
                       style={{ color: 'var(--danger)' }}
                       onClick={() => {
-                        onUpdatePoints(trip.mapPoints.filter((p) => p.id !== selectedPoint.id));
-                        setSelectedPoint(trip.mapPoints[0] ?? null);
+                        const next = trip.mapPoints.filter((p) => p.id !== selectedPoint.id);
+                        onUpdatePoints(next);
+                        setSelectedPoint(next[0] ?? null);
                       }}
                     >
                       <Trash2 size={14} />
@@ -419,7 +442,7 @@ export function MapView({ trip, editMode, onUpdatePoints }: MapViewProps) {
                         type="button"
                         className="autocomplete-item"
                         onClick={() => {
-                          setPinDraft((p) => ({ ...p, name: g.name, lat: g.lat, lng: g.lng }));
+                          setPinDraft((p) => ({ ...p, name: g.name, lat: String(g.lat), lng: String(g.lng) }));
                           setGeoResults([]);
                         }}
                       >
@@ -436,8 +459,8 @@ export function MapView({ trip, editMode, onUpdatePoints }: MapViewProps) {
                     <option value="stop">{t('legendStop')}</option>
                     <option value="backup">{t('legendBackup')}</option>
                   </select>
-                  <input className="input" type="number" step="any" placeholder="Latitude" value={pinDraft.lat} onChange={(e) => setPinDraft({ ...pinDraft, lat: Number(e.target.value) })} required />
-                  <input className="input" type="number" step="any" placeholder="Longitude" value={pinDraft.lng} onChange={(e) => setPinDraft({ ...pinDraft, lng: Number(e.target.value) })} required />
+                  <input className="input" type="text" inputMode="decimal" placeholder="Latitude (ex. 32.7)" value={pinDraft.lat} onChange={(e) => setPinDraft({ ...pinDraft, lat: e.target.value })} required />
+                  <input className="input" type="text" inputMode="decimal" placeholder="Longitude (ex. -17.0)" value={pinDraft.lng} onChange={(e) => setPinDraft({ ...pinDraft, lng: e.target.value })} required />
                 </div>
                 <select className="select" value={pinDraft.dayId} onChange={(e) => setPinDraft({ ...pinDraft, dayId: e.target.value })}>
                   <option value="">— {t('fullTrip')} —</option>
