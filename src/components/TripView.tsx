@@ -1448,6 +1448,7 @@ export function TripView({
           dayIndex={safeLiveIdx}
           isLiveToday={isDuringTrip && safeLiveIdx === todayIdx}
           isDuringTrip={isDuringTrip}
+          aiSettings={aiSettings}
           aiBusy={aiAdjustBusy}
           onStepDay={(delta) => setLiveDayIdx((i) => Math.min(trip.days.length - 1, Math.max(0, i + delta)))}
           onJumpToday={isDuringTrip ? () => setLiveDayIdx(todayIdx) : undefined}

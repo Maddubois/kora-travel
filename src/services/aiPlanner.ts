@@ -1292,3 +1292,34 @@ Rules:
   };
 }
 
+export interface TranslationResult {
+  translated: string;
+  phonetic?: string;
+  note?: string;
+}
+
+export async function translatePhraseWithAI(
+  text: string,
+  targetLanguage: string,
+  destination: string,
+  settings: AISettings,
+  lang: 'fr' | 'en',
+): Promise<TranslationResult> {
+  const sys = `You are a concise, polite bilingual travel interpreter for ${destination}.
+Translate the user's message naturally into ${targetLanguage} (or back into ${lang === 'fr' ? 'French' : 'English'} if the input is already in ${targetLanguage}).
+Return strictly ONE valid JSON object:
+{
+  "translated": "Natural polite translation ready to show on a phone screen",
+  "phonetic": "Easy pronunciation guide if non-Latin script or helpful (optional)",
+  "note": "Optional ultra-short cultural/politeness tip (max 10 words)"
+}`;
+  const raw = await callLLMJson(sys, text.trim(), settings, undefined, 'eco');
+  const data = parseJsonObject(raw);
+  return {
+    translated: String(data.translated || '').trim() || text,
+    phonetic: typeof data.phonetic === 'string' && data.phonetic.trim() ? data.phonetic.trim() : undefined,
+    note: typeof data.note === 'string' && data.note.trim() ? data.note.trim() : undefined,
+  };
+}
+
+
