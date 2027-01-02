@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   ImagePlus,
+  Loader2,
   Map as MapIcon,
   MapPin,
   Navigation,
@@ -24,6 +25,7 @@ import type { ActivitySlot, AISettings, BaseAccommodation, Trip, TripDay } from 
 import { uid } from '../types/trip';
 import { fetchTripWeather } from '../services/weather';
 import { computeDateRangeLabel } from '../services/discoveryPlanner';
+import { enhanceTripWithAI, isAIConfigured } from '../services/aiPlanner';
 import { estimateSegmentMinutes, formatDurationMinutes, mapsCoordsUrl, mapsSearchUrl, searchPlaces } from '../services/geocoding';
 import { useI18n } from '../i18n/useI18n';
 import { DayCard } from './DayCard';
@@ -112,6 +114,83 @@ export function TripView({
   const [savingBase, setSavingBase] = useState(false);
   const [reschedulingDates, setReschedulingDates] = useState(false);
   const [newStartDraft, setNewStartDraft] = useState(trip.startDate);
+  const [aiAdjustOpen, setAiAdjustOpen] = useState(false);
+  const [aiAdjustPrompt, setAiAdjustPrompt] = useState('');
+  const [aiAdjustBusy, setAiAdjustBusy] = useState(false);
+
+  const aiReady = isAIConfigured(aiSettings);
+
+  const handleQuickAiAdjust = async (instructionOverride?: string) => {
+    const promptText = (instructionOverride ?? aiAdjustPrompt).trim();
+    if (!promptText || aiAdjustBusy) return;
+    if (!aiReady) {
+      onOpenSettings();
+      return;
+    }
+    setAiAdjustBusy(true);
+    try {
+      const updated = await enhanceTripWithAI(trip, promptText, aiSettings, lang);
+      onUpdateTrip(updated);
+      setAiAdjustPrompt('');
+      setAiAdjustOpen(false);
+      onToast(lang === 'fr' ? 'Voyage ajusté avec l’IA !' : 'Trip adjusted with AI!');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'AI error');
+    } finally {
+      setAiAdjustBusy(false);
+    }
+  };
+
+  const handleUpdateBudgetAssumptions = (patch: {
+    lodgingPerNight?: number;
+    foodPerPersonDay?: number;
+    localTransportTotal?: number;
+    activitiesTotal?: number;
+  }) => {
+    if (!trip.budgetAssessment) return;
+    const ba = trip.budgetAssessment;
+    const nights = Math.max(1, trip.days.length - 1);
+    const daysCount = Math.max(1, trip.days.length);
+    const pax = Math.max(1, trip.travelersCount ?? ba.travelersCount ?? 2);
+    const lodgingPerNight = Math.max(0, patch.lodgingPerNight ?? ba.lodgingPerNight ?? 80);
+    const foodPerPersonDay = Math.max(0, patch.foodPerPersonDay ?? ba.foodPerPersonDay ?? 30);
+    const localTransportTotal = Math.max(0, patch.localTransportTotal ?? ba.localTransportTotal ?? 100);
+    const activitiesTotal = Math.max(0, patch.activitiesTotal ?? ba.activitiesTotal ?? 60);
+
+    const lodgingSum = nights * lodgingPerNight;
+    const foodSum = daysCount * pax * foodPerPersonDay;
+    const total = lodgingSum + foodSum + localTransportTotal + activitiesTotal;
+
+    const status: 'realistic' | 'tight' | 'unrealistic' =
+      trip.totalBudget && trip.totalBudget > 0
+        ? trip.totalBudget < total * 0.85
+          ? 'unrealistic'
+          : trip.totalBudget < total
+            ? 'tight'
+            : 'realistic'
+        : 'realistic';
+
+    const breakdown =
+      lang === 'fr'
+        ? `Logement : ${nights} nuits × ${lodgingPerNight} € = ${lodgingSum} € · Repas : ${daysCount} j × ${pax} pers. × ${foodPerPersonDay} €/j = ${foodSum} € · Transport sur place : ${localTransportTotal} € · Activités : ${activitiesTotal} € (hors vols)`
+        : `Stay: ${nights} nights × €${lodgingPerNight} = €${lodgingSum} · Food: ${daysCount}d × ${pax} pax × €${foodPerPersonDay}/d = €${foodSum} · Local transport: €${localTransportTotal} · Activities: €${activitiesTotal} (excl. flights)`;
+
+    onUpdateTrip({
+      ...trip,
+      budgetAssessment: {
+        ...ba,
+        status,
+        excludesFlights: true,
+        lodgingPerNight,
+        foodPerPersonDay,
+        localTransportTotal,
+        activitiesTotal,
+        estimatedMinTotal: total,
+        breakdown,
+      },
+      updatedAt: new Date().toISOString(),
+    });
+  };
 
   const visibleDays = baseFilter === 'all' ? trip.days : trip.days.filter((d) => d.baseId === baseFilter);
   const safeLiveIdx = Math.min(Math.max(0, liveDayIdx), Math.max(0, trip.days.length - 1));
@@ -729,6 +808,17 @@ export function TripView({
                 {lang === 'fr' ? 'Sur place' : 'On the road'}
               </button>
             )}
+            {!isSharedPreview && (
+              <button
+                type="button"
+                id="trip-ai-adjust-btn"
+                className={`quick-link-pill ${aiAdjustOpen ? 'primary' : ''}`}
+                onClick={() => setAiAdjustOpen((v) => !v)}
+              >
+                <Sparkles size={12} />
+                {lang === 'fr' ? 'Ajuster (IA)' : 'Adjust (AI)'}
+              </button>
+            )}
             {trip.quickLinks.map((ql) => (
               <a
                 key={ql.id}
@@ -755,6 +845,76 @@ export function TripView({
         )}
       </section>
 
+      {/* Always-Accessible Inline AI Adjustment Panel */}
+      {aiAdjustOpen && !isSharedPreview && (
+        <section className="card card-pad stack-sm no-print" style={{ borderColor: 'var(--primary)' }}>
+          <div className="flex-between flex-wrap" style={{ gap: 8 }}>
+            <div className="flex-row">
+              <Sparkles size={16} className="text-primary" />
+              <strong className="text-sm">
+                {lang === 'fr'
+                  ? 'Modifier tes choix ou le programme avec l’IA'
+                  : 'Adjust your preferences or itinerary with AI'}
+              </strong>
+            </div>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAiAdjustOpen(false)}>
+              {t('close')}
+            </button>
+          </div>
+          <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+            {(lang === 'fr'
+              ? [
+                  'Ajoute un peu de ville et de patrimoine dans le programme',
+                  'Élargis le rayon de trajet jusqu’à 30 min par étape',
+                  'Recalcule le budget sur place de façon réaliste (hors vols)',
+                  'Rends le programme globalement plus tranquille',
+                ]
+              : [
+                  'Include some city and historic heritage stops',
+                  'Widen driving radius up to 30 min per leg',
+                  'Recalculate realistic on-site budget (excluding flights)',
+                  'Make the overall pace more relaxed',
+                ]
+            ).map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                className="chip"
+                disabled={aiAdjustBusy}
+                onClick={() => void handleQuickAiAdjust(preset)}
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+          <form
+            className="flex-row"
+            style={{ gap: 8 }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleQuickAiAdjust();
+            }}
+          >
+            <input
+              className="input"
+              style={{ flex: 1 }}
+              value={aiAdjustPrompt}
+              onChange={(e) => setAiAdjustPrompt(e.target.value)}
+              disabled={aiAdjustBusy}
+              placeholder={
+                lang === 'fr'
+                  ? 'Ex : « Ajoute La Valette le jour 2 », « On accepte 30 min de route », « Baisse le budget repas »…'
+                  : 'E.g. “Add Valletta on day 2”, “30 min drives are fine”, “Lower food budget”…'
+              }
+            />
+            <button type="submit" className="btn btn-primary btn-sm" disabled={aiAdjustBusy || !aiAdjustPrompt.trim()}>
+              {aiAdjustBusy ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />}
+              {lang === 'fr' ? 'Appliquer' : 'Apply'}
+            </button>
+          </form>
+        </section>
+      )}
+
       {/* On-the-Road Live Today Card */}
       {liveMode && liveDay && (
         <TodayCard
@@ -773,7 +933,7 @@ export function TripView({
         />
       )}
 
-      {/* Collapsible Budget & Realism Assessment Banner */}
+      {/* Collapsible Budget & Realism Assessment Banner + Editable Unit Simulator */}
       {trip.budgetAssessment && (
         <section
           className={`callout ${
@@ -789,17 +949,20 @@ export function TripView({
               <strong className="text-sm">
                 {trip.budgetAssessment.status === 'unrealistic'
                   ? lang === 'fr'
-                    ? 'Budget insuffisant pour cette durée'
-                    : 'Budget too low for this duration'
+                    ? 'Budget sur place insuffisant pour cette durée'
+                    : 'On-site budget too low for this duration'
                   : trip.budgetAssessment.status === 'tight'
                     ? lang === 'fr'
-                      ? 'Budget serré — faisable avec quelques arbitrages'
-                      : 'Tight budget — feasible with adjustments'
+                      ? 'Budget sur place serré — faisable avec quelques arbitrages'
+                      : 'Tight on-site budget — feasible with adjustments'
                     : lang === 'fr'
-                      ? 'Estimation budgétaire réaliste'
-                      : 'Realistic budget estimate'}
+                      ? 'Estimation budget sur place réaliste'
+                      : 'Realistic on-site budget estimate'}
               </strong>
               <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+                <span className="badge badge-neutral">
+                  {lang === 'fr' ? 'Hors vols' : 'Excl. flights'}
+                </span>
                 {trip.totalBudget && (
                   <span className="badge badge-neutral">
                     {lang === 'fr' ? `Visé : ${trip.totalBudget} €` : `Target: €${trip.totalBudget}`}
@@ -807,8 +970,8 @@ export function TripView({
                 )}
                 <span className="badge badge-primary">
                   {lang === 'fr'
-                    ? `Min. réaliste : ${trip.budgetAssessment.estimatedMinTotal} €`
-                    : `Min: €${trip.budgetAssessment.estimatedMinTotal}`}
+                    ? `Estimé : ${trip.budgetAssessment.estimatedMinTotal} €`
+                    : `Est.: €${trip.budgetAssessment.estimatedMinTotal}`}
                 </span>
                 <button
                   type="button"
@@ -818,26 +981,90 @@ export function TripView({
                 >
                   {budgetExpanded
                     ? lang === 'fr' ? 'Réduire' : 'Hide'
-                    : lang === 'fr' ? 'Détails' : 'Details'}
+                    : lang === 'fr' ? 'Détails & ajuster' : 'Details & adjust'}
                 </button>
               </div>
             </div>
             {budgetExpanded && (
-              <>
+              <div className="stack-sm" style={{ paddingTop: 4 }}>
                 {trip.budgetAssessment.breakdown && (
                   <div className="text-xs text-secondary">{trip.budgetAssessment.breakdown}</div>
+                )}
+                {!isSharedPreview && (
+                  <div className="form-grid form-grid-2 no-print" style={{ gap: 8, paddingTop: 2 }}>
+                    <label className="field">
+                      <span className="field-label" style={{ fontSize: '0.72rem' }}>
+                        {lang === 'fr'
+                          ? `Logement (€ / nuit · ${Math.max(1, trip.days.length - 1)} nuits)`
+                          : `Stay (€ / night · ${Math.max(1, trip.days.length - 1)} nights)`}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={5}
+                        className="input"
+                        style={{ padding: '5px 9px' }}
+                        value={trip.budgetAssessment.lodgingPerNight ?? 80}
+                        onChange={(e) => handleUpdateBudgetAssumptions({ lodgingPerNight: Number(e.target.value) || 0 })}
+                      />
+                    </label>
+                    <label className="field">
+                      <span className="field-label" style={{ fontSize: '0.72rem' }}>
+                        {lang === 'fr'
+                          ? `Repas (€ / pers / jour · ${trip.travelersCount ?? trip.budgetAssessment.travelersCount ?? 2} pers)`
+                          : `Food (€ / person / day · ${trip.travelersCount ?? trip.budgetAssessment.travelersCount ?? 2} pax)`}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={5}
+                        className="input"
+                        style={{ padding: '5px 9px' }}
+                        value={trip.budgetAssessment.foodPerPersonDay ?? 30}
+                        onChange={(e) => handleUpdateBudgetAssumptions({ foodPerPersonDay: Number(e.target.value) || 0 })}
+                      />
+                    </label>
+                    <label className="field">
+                      <span className="field-label" style={{ fontSize: '0.72rem' }}>
+                        {lang === 'fr' ? 'Transport sur place + essence (€)' : 'Local transport + fuel (€)'}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={10}
+                        className="input"
+                        style={{ padding: '5px 9px' }}
+                        value={trip.budgetAssessment.localTransportTotal ?? 100}
+                        onChange={(e) => handleUpdateBudgetAssumptions({ localTransportTotal: Number(e.target.value) || 0 })}
+                      />
+                    </label>
+                    <label className="field">
+                      <span className="field-label" style={{ fontSize: '0.72rem' }}>
+                        {lang === 'fr' ? 'Activités & entrées (€)' : 'Activities & tickets (€)'}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={10}
+                        className="input"
+                        style={{ padding: '5px 9px' }}
+                        value={trip.budgetAssessment.activitiesTotal ?? 60}
+                        onChange={(e) => handleUpdateBudgetAssumptions({ activitiesTotal: Number(e.target.value) || 0 })}
+                      />
+                    </label>
+                  </div>
                 )}
                 {trip.budgetAssessment.advice && (
                   <div className="text-xs font-medium">{trip.budgetAssessment.advice}</div>
                 )}
                 {trip.budgetAssessment.alternatives && trip.budgetAssessment.alternatives.length > 0 && (
-                  <ul style={{ margin: '4px 0 0 18px', padding: 0 }} className="stack-xs text-xs text-secondary">
+                  <ul style={{ margin: '2px 0 0 18px', padding: 0 }} className="stack-xs text-xs text-secondary">
                     {trip.budgetAssessment.alternatives.map((alt, idx) => (
                       <li key={idx}>{alt}</li>
                     ))}
                   </ul>
                 )}
-              </>
+              </div>
             )}
           </div>
         </section>

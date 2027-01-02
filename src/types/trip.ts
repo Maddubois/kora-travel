@@ -12,6 +12,11 @@ export interface BudgetAssessment {
   currency: string;
   travelersCount: number;
   estimatedMinTotal: number;
+  excludesFlights?: boolean;
+  lodgingPerNight?: number;
+  foodPerPersonDay?: number;
+  localTransportTotal?: number;
+  activitiesTotal?: number;
   breakdown: string;
   advice: string;
   alternatives?: string[];

@@ -307,9 +307,14 @@ Output strictly ONE valid JSON object (no markdown fences, no commentary) matchi
   "budgetAssessment": {
     "status": "realistic|tight|unrealistic",
     "currency": "€",
-    "estimatedMinTotal": 1400,
-    "breakdown": "Concise breakdown (stays, food, transport, activities) for all travelers",
-    "advice": "Clear honest verdict: if unrealistic, state clearly it is not feasible and give the minimum needed",
+    "excludesFlights": true,
+    "lodgingPerNight": 85,
+    "foodPerPersonDay": 30,
+    "localTransportTotal": 140,
+    "activitiesTotal": 80,
+    "estimatedMinTotal": 1005,
+    "breakdown": "Explicit unit math (hors vols): Logement : X nuits × Y € = ... · Repas : N j × P pers. × Z €/j = ... · Transport sur place (location/bus + essence réelle selon km) : ... · Activités : ...",
+    "advice": "Clear honest verdict (state clearly it is ON-SITE budget excluding flights): if unrealistic, explain why and give the realistic minimum",
     "alternatives": ["Option 1: shorten to X days to fit budget", "Option 2: adjust stays/transport/meals"]
   },
   "recommendedBases": [
@@ -374,11 +379,19 @@ CRITICAL PLANNING RULES:
 2. MEALS & BACKUPS QUOTAS (STRICT):
    - Every day MUST include 4 meal entries: 2 distinct lunch proposals (Midi — Option 1 & Option 2) AND 2 distinct dinner proposals (Soir — Option 1 & Option 2) matched to the user's food budget (budget=€, moderate=€€, gourmet=€€€).
    - Every day MUST include at least 2 distinct backup/bonus ideas in "backups" (1 rainy-day/sheltered alternative + 1 scenic bonus in the same sector).
-3. BUDGET REALISM CHECK:
-   - Always fill "budgetAssessment" with realistic local estimates for the given travelersCount and duration.
-   - If userBudget is provided and below estimatedMinTotal * 0.85, set status="unrealistic", clearly explain why it's not feasible, state estimatedMinTotal, and provide 2-3 concrete alternatives (shorten duration, adjust accommodation/transport/food).
+3. TRANSPARENT ON-SITE BUDGET MATH (EXCLUDING FLIGHTS / HORS VOLS):
+   - Always calculate ON-SITE budget ONLY (set excludesFlights=true and explicitly mention "hors vols / transport aller-retour").
+   - Compute realistic unit numbers and make estimatedMinTotal EQUAL (nights * lodgingPerNight + days * travelersCount * foodPerPersonDay + localTransportTotal + activitiesTotal):
+     * lodgingPerNight: realistic local nightly rate for the whole group (studio/Airbnb/3* hotel depending on budget & season).
+     * foodPerPersonDay: calibrate honestly to destination cost of living AND requested foodBudget:
+       - budget (€): street-food, bakeries, picnics (~15–22 €/pers/day in Southern Europe, lower in Asia, higher in Nordics)
+       - moderate (€€): 1 light lunch/snack + 1 authentic local sit-down dinner (~28–38 €/pers/day in Southern Europe)
+       - gourmet (€€€): 2 sit-down quality restaurants/day (~65–90 €/pers/day)
+     * localTransportTotal: calculate fuel realistically from ACTUAL trip km (~7L/100km × local fuel price — e.g. 200 km total on a small island = ~25 € fuel, NEVER inflate fuel to 200+ € for short drives!) + realistic car rental or bus/ferry passes.
+   - Show the exact unit formula in "breakdown" so the user can verify every euro.
+   - If userBudget is provided and below estimatedMinTotal * 0.85, set status="unrealistic", explain honestly, and propose 2-3 concrete alternatives.
 4. TRAVEL TIME OPTIMIZATION (mandatory when optimizeTravelTime=true):
-   - Strictly cluster all stops of each day in the SAME geographical sector near that day's base; zero back-and-forth across opposite ends of a region.
+   - Cluster stops by geographical sector to avoid useless cross-region back-and-forth, while STILL using the user's comfortable driving/transit radius (typically up to 30–40 min per leg unless they asked for shorter) so major highlights are NOT artificially skipped!
    - If letAiChooseBases=true, design 1 to 3 strategically placed bases in "recommendedBases" covering the exact trip dates.
 5. COUNTRY-SPECIFIC OFFICIAL BOOKING LINKS:
    - Include real official local booking URLs (national parks, trail permits, ferries, trains, museums) in slot.website, quickLinks, and checklist.url.
@@ -697,12 +710,31 @@ ${basesSection}`;
     const rawStatus = String(ba.status ?? 'realistic');
     const status: BudgetAssessment['status'] =
       rawStatus === 'unrealistic' || rawStatus === 'tight' ? rawStatus : 'realistic';
+    const lodgingPerNight = Number(ba.lodgingPerNight) > 0 ? Math.round(Number(ba.lodgingPerNight)) : undefined;
+    const foodPerPersonDay = Number(ba.foodPerPersonDay) > 0 ? Math.round(Number(ba.foodPerPersonDay)) : undefined;
+    const localTransportTotal = Number(ba.localTransportTotal) >= 0 && ba.localTransportTotal != null ? Math.round(Number(ba.localTransportTotal)) : undefined;
+    const activitiesTotal = Number(ba.activitiesTotal) >= 0 && ba.activitiesTotal != null ? Math.round(Number(ba.activitiesTotal)) : undefined;
+    const nights = Math.max(1, daysWithWeather.length - 1);
+    const computedSum =
+      lodgingPerNight && foodPerPersonDay
+        ? nights * lodgingPerNight +
+          daysWithWeather.length * travelersCount * foodPerPersonDay +
+          (localTransportTotal ?? 0) +
+          (activitiesTotal ?? 0)
+        : 0;
+    const estimatedMinTotal = computedSum > 0 ? computedSum : Math.max(0, Number(ba.estimatedMinTotal) || 0);
+
     budgetAssessment = {
       status,
       userBudget: input.totalBudget,
       currency: String(ba.currency || '€'),
       travelersCount,
-      estimatedMinTotal: Math.max(0, Number(ba.estimatedMinTotal) || 0),
+      estimatedMinTotal,
+      excludesFlights: ba.excludesFlights !== false,
+      lodgingPerNight,
+      foodPerPersonDay,
+      localTransportTotal,
+      activitiesTotal,
       breakdown: String(ba.breakdown || ''),
       advice: String(ba.advice || ''),
       alternatives: Array.isArray(ba.alternatives)
@@ -854,10 +886,14 @@ export async function enhanceTripWithAI(
   settings: AISettings,
   lang: 'fr' | 'en',
 ): Promise<Trip> {
-  const sys = `You update an existing travel itinerary JSON according to the user's request. Return ONLY valid JSON containing updated arrays among: "days" (preserving ids/dates/baseId/baseName/imageUrl/weather), "restaurants", "culturalEvents", "checklist", "practicalTips". Language: ${lang === 'fr' ? 'French' : 'English'}.`;
+  const sys = `You update an existing travel itinerary JSON according to the user's request (e.g., adding cities/heritage, widening driving radius up to 30-40 min, relaxing pace, recalculating realistic on-site budget excluding flights with exact unit math). Return ONLY valid JSON containing updated keys among: "days" (preserving ids/dates/baseId/baseName/imageUrl/weather), "restaurants", "culturalEvents", "checklist", "practicalTips", "budgetAssessment" ({ status, currency, excludesFlights, lodgingPerNight, foodPerPersonDay, localTransportTotal, activitiesTotal, estimatedMinTotal, breakdown, advice, alternatives }). Language: ${lang === 'fr' ? 'French' : 'English'}.`;
   const compact = {
     title: trip.title,
     destination: trip.destination,
+    travelersCount: trip.travelersCount ?? 2,
+    totalBudget: trip.totalBudget,
+    bases: trip.bases.map((b) => ({ name: b.name, areaLabel: b.areaLabel, checkIn: b.checkIn, checkOut: b.checkOut })),
+    budgetAssessment: trip.budgetAssessment,
     days: trip.days.map((d) => ({
       id: d.id,
       date: d.date,
@@ -875,6 +911,39 @@ export async function enhanceTripWithAI(
   const patch = parseJsonObject(raw);
 
   const next: Trip = { ...trip, updatedAt: new Date().toISOString() };
+  if (patch.budgetAssessment && typeof patch.budgetAssessment === 'object') {
+    const ba = patch.budgetAssessment as Record<string, unknown>;
+    const rawStatus = String(ba.status ?? trip.budgetAssessment?.status ?? 'realistic');
+    const status: BudgetAssessment['status'] =
+      rawStatus === 'unrealistic' || rawStatus === 'tight' ? rawStatus : 'realistic';
+    const lodgingPerNight = Number(ba.lodgingPerNight) > 0 ? Math.round(Number(ba.lodgingPerNight)) : trip.budgetAssessment?.lodgingPerNight;
+    const foodPerPersonDay = Number(ba.foodPerPersonDay) > 0 ? Math.round(Number(ba.foodPerPersonDay)) : trip.budgetAssessment?.foodPerPersonDay;
+    const localTransportTotal = ba.localTransportTotal != null && Number(ba.localTransportTotal) >= 0 ? Math.round(Number(ba.localTransportTotal)) : trip.budgetAssessment?.localTransportTotal;
+    const activitiesTotal = ba.activitiesTotal != null && Number(ba.activitiesTotal) >= 0 ? Math.round(Number(ba.activitiesTotal)) : trip.budgetAssessment?.activitiesTotal;
+    const nights = Math.max(1, trip.days.length - 1);
+    const pax = trip.travelersCount ?? trip.budgetAssessment?.travelersCount ?? 2;
+    const computedSum =
+      lodgingPerNight && foodPerPersonDay
+        ? nights * lodgingPerNight + trip.days.length * pax * foodPerPersonDay + (localTransportTotal ?? 0) + (activitiesTotal ?? 0)
+        : 0;
+    next.budgetAssessment = {
+      status,
+      userBudget: trip.totalBudget,
+      currency: String(ba.currency || '€'),
+      travelersCount: pax,
+      estimatedMinTotal: computedSum > 0 ? computedSum : Math.max(0, Number(ba.estimatedMinTotal) || trip.budgetAssessment?.estimatedMinTotal || 0),
+      excludesFlights: ba.excludesFlights !== false,
+      lodgingPerNight,
+      foodPerPersonDay,
+      localTransportTotal,
+      activitiesTotal,
+      breakdown: String(ba.breakdown || trip.budgetAssessment?.breakdown || ''),
+      advice: String(ba.advice || trip.budgetAssessment?.advice || ''),
+      alternatives: Array.isArray(ba.alternatives)
+        ? (ba.alternatives as unknown[]).map((x) => String(x)).filter(Boolean)
+        : trip.budgetAssessment?.alternatives,
+    };
+  }
   if (Array.isArray(patch.days)) {
     const patchMap = new Map((patch.days as Array<Record<string, unknown>>).map((d) => [String(d.id), d]));
     next.days = trip.days.map((d) => {

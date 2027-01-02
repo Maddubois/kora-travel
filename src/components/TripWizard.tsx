@@ -110,7 +110,7 @@ export function TripWizard({ aiSettings, managedAi, onCreated, onOpenSettings, o
   const [travelersCount, setTravelersCount] = useState<number>(2);
   const [totalBudget, setTotalBudget] = useState<string>('');
   const [foodBudget, setFoodBudget] = useState<FoodBudget>('moderate');
-  const [interests, setInterests] = useState<string[]>(['nature', 'hiking', 'food', 'avoidCities']);
+  const [interests, setInterests] = useState<string[]>(['nature', 'food']);
   const [notes, setNotes] = useState('');
   const [bases, setBases] = useState<WizardBaseInput[]>([]);
 
