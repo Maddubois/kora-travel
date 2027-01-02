@@ -338,10 +338,10 @@ Output strictly ONE valid JSON object (no markdown fences, no commentary) matchi
         }
       ],
       "meals": [
-        { "type": "Midi — Option 1", "name": "real authentic restaurant name", "description": "why locals love it + dish", "price": "€€", "mapsQuery": "restaurant name city" },
-        { "type": "Midi — Option 2", "name": "second real local lunch option", "description": "alternative style/price", "price": "€", "mapsQuery": "restaurant name city" },
-        { "type": "Soir — Option 1", "name": "real authentic dinner spot", "description": "why locals love it + dish", "price": "€€", "mapsQuery": "restaurant name city" },
-        { "type": "Soir — Option 2", "name": "second real local dinner option", "description": "cozy alternative nearby", "price": "€€", "mapsQuery": "restaurant name city" }
+        { "type": "Midi — Option 1", "name": "real authentic restaurant name", "rating": "4.7★", "description": "why locals love it + dish", "price": "€€", "mapsQuery": "restaurant name city" },
+        { "type": "Midi — Option 2", "name": "second real local lunch option", "rating": "4.5★", "description": "alternative style/price", "price": "€", "mapsQuery": "restaurant name city" },
+        { "type": "Soir — Option 1", "name": "real authentic dinner spot", "rating": "4.8★", "description": "why locals love it + dish", "price": "€€", "mapsQuery": "restaurant name city" },
+        { "type": "Soir — Option 2", "name": "second real local dinner option", "rating": "4.6★", "description": "cozy alternative nearby", "price": "€€", "mapsQuery": "restaurant name city" }
       ],
       "backups": [
         { "title": "Bad-weather backup in same sector", "description": "sheltered cultural/indoor or alternate spot", "mapsQuery": "string" },
@@ -376,8 +376,10 @@ CRITICAL PLANNING RULES:
    - Every single day and missedClassic MUST have a DIFFERENT, specific English "imageQuery".
    - For nature/coast/mountain days: query a famous scenic landscape of that exact zone (e.g. "Capo Rosso Corsica cliffs sea landscape").
    - For cultural/city/heritage days: query the iconic monument, statue, historic square, or building visited (e.g. "Bonifacio citadel cliffs Corsica" or "Piazza Navona Rome fountain").
-2. MEALS & BACKUPS QUOTAS (STRICT):
-   - Every day MUST include 4 meal entries: 2 distinct lunch proposals (Midi — Option 1 & Option 2) AND 2 distinct dinner proposals (Soir — Option 1 & Option 2) matched to the user's food budget (budget=€, moderate=€€, gourmet=€€€).
+2. MEALS, RESTAURANTS, CULTURE & BACKUPS QUOTAS (STRICT):
+   - Every day MUST include 4 meal entries: 2 distinct lunch proposals (Midi — Option 1 & Option 2) AND 2 distinct dinner proposals (Soir — Option 1 & Option 2) matched to the user's food budget (budget=€, moderate=€€, gourmet=€€€), each with its realistic public rating (e.g. "4.6★").
+   - Top-level "restaurants" MUST contain 8 to 12 real, well-rated authentic restaurants evenly split between lunch ("midi"), dinner ("soir"), and "both" across all bases/sectors, EVERY one with a realistic "rating" (e.g. "4.7★"), "price", "specialty", and "closedDays" when relevant.
+   - Top-level "culturalEvents" MUST contain 4 to 6 rich local cultural experiences, festivals, weekly markets, traditional rituals, concerts, or evening traditions happening during the trip's exact dates/season (never leave it sparse with only 1–2 items!).
    - Every day MUST include at least 2 distinct backup/bonus ideas in "backups" (1 rainy-day/sheltered alternative + 1 scenic bonus in the same sector).
 3. TRANSPARENT ON-SITE BUDGET MATH (EXCLUDING FLIGHTS / HORS VOLS):
    - Always calculate ON-SITE budget ONLY (set excludesFlights=true and explicitly mention "hors vols / transport aller-retour").
@@ -527,8 +529,18 @@ ${basesSection}`;
   }
 
   onProgress?.('progressPhotos');
-  // Strict deduplication set so NO two days/hero/classics ever reuse the same photo,
-  // while fetching Wikimedia candidate pools in parallel for speed.
+  // Strict deduplication set so NO two days/hero/classics ever reuse the same photo.
+  // Fetch Wikimedia pools in polite waves of 3 so Wikimedia Commons never rate-limits (HTTP 429).
+  const runInWaves = async <T, R>(items: T[], waveSize: number, fn: (item: T, idx: number) => Promise<R>): Promise<R[]> => {
+    const out: R[] = [];
+    for (let i = 0; i < items.length; i += waveSize) {
+      const slice = items.slice(i, i + waveSize);
+      const res = await Promise.all(slice.map((item, j) => fn(item, i + j)));
+      out.push(...res);
+    }
+    return out;
+  };
+
   const usedPhotoUrls = new Set<string>();
   const heroQuery = typeof data.heroImageQuery === 'string' ? data.heroImageQuery : `${input.destination} landscape`;
   const locale = input.lang === 'fr' ? 'fr-FR' : 'en-US';
@@ -537,24 +549,24 @@ ${basesSection}`;
     ? (data.missedClassics as Array<Record<string, unknown>>).slice(0, 8)
     : [];
 
-  const [heroPhoto, dayCandidatePools, missedCandidatePools, fallbackPool] = await Promise.all([
-    findBestPhoto(heroQuery, input.destination, usedPhotoUrls),
-    Promise.all(
-      dates.map((iso, idx) => {
-        const rDay = rawDays[idx] ?? {};
-        const base = assignBaseForDate(iso, resolvedBases);
-        const q = typeof rDay.imageQuery === 'string' ? rDay.imageQuery : `${base.name} ${input.destination} landscape`;
-        return searchWikimediaPhotos(q, 6);
-      }),
-    ),
-    Promise.all(
-      rawMissed.map((mc) => {
-        const q = typeof mc.imageQuery === 'string' ? mc.imageQuery : `${String(mc.title ?? '')} ${input.destination}`;
-        return searchWikimediaPhotos(q, 5);
-      }),
-    ),
-    searchWikimediaPhotos(`${input.destination} landscape scenery`, 12),
+  const [heroPhoto, destFallbackA, destFallbackB] = await Promise.all([
+    findBestPhoto(heroQuery, `${input.destination} ${input.country}`.trim(), usedPhotoUrls),
+    searchWikimediaPhotos(`${input.destination} landscape`, 16),
+    searchWikimediaPhotos(`${input.destination} ${input.country}`.trim(), 16),
   ]);
+  const fallbackPool = [...destFallbackA, ...destFallbackB];
+
+  const dayCandidatePools = await runInWaves(dates, 3, (iso, idx) => {
+    const rDay = rawDays[idx] ?? {};
+    const base = assignBaseForDate(iso, resolvedBases);
+    const q = typeof rDay.imageQuery === 'string' ? rDay.imageQuery : `${base.name} ${input.destination} landscape`;
+    return searchWikimediaPhotos(q, 6);
+  });
+
+  const missedCandidatePools = await runInWaves(rawMissed, 3, (mc) => {
+    const q = typeof mc.imageQuery === 'string' ? mc.imageQuery : `${String(mc.title ?? '')} ${input.destination}`;
+    return searchWikimediaPhotos(q, 5);
+  });
 
   const pickUniqueFrom = (
     primary: Awaited<ReturnType<typeof searchWikimediaPhotos>>,
@@ -612,6 +624,7 @@ ${basesSection}`;
             name: String(m.name ?? ''),
             description: String(m.description ?? ''),
             price: m.price ? String(m.price) : undefined,
+            rating: m.rating ? String(m.rating) : undefined,
             mapsQuery: m.mapsQuery ? String(m.mapsQuery) : undefined,
           }))
         : [],

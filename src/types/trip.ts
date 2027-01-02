@@ -55,6 +55,7 @@ export interface DayMeal {
   name: string;
   description: string;
   price?: string;
+  rating?: string;
   mapsQuery?: string;
 }
 

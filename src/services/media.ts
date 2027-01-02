@@ -33,12 +33,12 @@ export async function searchWikimediaPhotos(
       gsrlimit: String(Math.min(30, Math.max(16, limit * 3))),
       prop: 'imageinfo',
       iiprop: 'url|size|extmetadata|mime',
-      iiurlwidth: '1200',
+      iiurlwidth: '800',
       format: 'json',
       origin: '*',
     });
     const res = await fetch(`https://commons.wikimedia.org/w/api.php?${params.toString()}`, {
-      signal: AbortSignal.timeout(6000),
+      signal: AbortSignal.timeout(7000),
     });
     if (!res.ok) return [];
 
@@ -74,17 +74,23 @@ export async function searchWikimediaPhotos(
       if (SKIP_PATTERN.test(page.title)) continue;
       const info = page.imageinfo?.[0];
       if (!info || !info.mime?.startsWith('image/')) continue;
-      if (info.mime === 'image/svg+xml' || info.mime === 'image/tiff' || info.mime === 'image/gif') continue;
+      if (
+        info.mime !== 'image/jpeg' &&
+        info.mime !== 'image/png' &&
+        info.mime !== 'image/webp'
+      ) {
+        continue;
+      }
 
       const w = info.width ?? 0;
       const h = info.height ?? 0;
-      if (w < 800 || h < 500) continue;
+      if (w < 640 || h < 400) continue;
       const ratio = w / h;
       // Favor crisp landscape framing (4:3 to 21:9), reject tall vertical portraits
-      if (ratio < 1.05 || ratio > 2.6) continue;
+      if (ratio < 1.0 || ratio > 2.8) continue;
 
       const rawThumb = info.thumburl || info.url;
-      if (!rawThumb) continue;
+      if (!rawThumb || !/^https?:\/\//i.test(rawThumb)) continue;
       const thumbUrl = rawThumb.split('?')[0];
       if (excludeUrls?.has(thumbUrl)) continue;
 

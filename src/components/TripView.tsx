@@ -1,11 +1,13 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
   ArrowLeft,
   Calendar,
   CheckCircle2,
   Compass,
   Copy,
+  ExternalLink,
   Eye,
   EyeOff,
   ImagePlus,
@@ -26,6 +28,7 @@ import { uid } from '../types/trip';
 import { fetchTripWeather } from '../services/weather';
 import { computeDateRangeLabel } from '../services/discoveryPlanner';
 import { enhanceTripWithAI, isAIConfigured } from '../services/aiPlanner';
+import { analyzeTripCoherence } from '../services/coherence';
 import { estimateSegmentMinutes, formatDurationMinutes, mapsCoordsUrl, mapsSearchUrl, searchPlaces } from '../services/geocoding';
 import { useI18n } from '../i18n/useI18n';
 import { DayCard } from './DayCard';
@@ -117,8 +120,10 @@ export function TripView({
   const [aiAdjustOpen, setAiAdjustOpen] = useState(false);
   const [aiAdjustPrompt, setAiAdjustPrompt] = useState('');
   const [aiAdjustBusy, setAiAdjustBusy] = useState(false);
+  const [coherenceOpen, setCoherenceOpen] = useState(false);
 
   const aiReady = isAIConfigured(aiSettings);
+  const coherenceIssues = useMemo(() => analyzeTripCoherence(trip, lang), [trip, lang]);
 
   const handleQuickAiAdjust = async (instructionOverride?: string) => {
     const promptText = (instructionOverride ?? aiAdjustPrompt).trim();
@@ -495,7 +500,7 @@ export function TripView({
       {/* Hero Header Card */}
       <section className="trip-header-card">
         <div className="trip-hero">
-          {trip.heroImageUrl && <img src={trip.heroImageUrl} alt={trip.title} />}
+          {trip.heroImageUrl && <img src={trip.heroImageUrl} alt={trip.title} referrerPolicy="no-referrer" />}
           <div className="trip-hero-scrim" />
 
           <div className="trip-hero-top no-print">
@@ -819,15 +824,22 @@ export function TripView({
                 {lang === 'fr' ? 'Ajuster (IA)' : 'Adjust (AI)'}
               </button>
             )}
+            {trip.quickLinks.length > 0 && (
+              <span
+                aria-hidden="true"
+                style={{ width: 1, height: 18, background: 'var(--border-strong)', margin: '0 2px', flexShrink: 0 }}
+              />
+            )}
             {trip.quickLinks.map((ql) => (
               <a
                 key={ql.id}
                 href={ql.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className={`quick-link-pill ${ql.style === 'primary' ? 'primary' : ''}`}
+                className="quick-link-pill"
               >
-                {ql.label}
+                <span>{ql.label}</span>
+                <ExternalLink size={11} style={{ opacity: 0.65 }} />
               </a>
             ))}
             {hasPrivateData && (
@@ -844,6 +856,63 @@ export function TripView({
           </div>
         )}
       </section>
+
+      {/* Proactive Coherence Check Banner */}
+      {coherenceIssues.length > 0 && !isSharedPreview && (
+        <section className="callout callout-warning no-print" style={{ alignItems: 'flex-start' }}>
+          <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: 2 }} />
+          <div className="stack-xs" style={{ flex: 1 }}>
+            <div className="flex-between flex-wrap" style={{ gap: 8 }}>
+              <strong className="text-sm">
+                {lang === 'fr'
+                  ? `Contrôle cohérence : ${coherenceIssues.length} ${coherenceIssues.length > 1 ? 'points à vérifier' : 'point à vérifier'}`
+                  : `Itinerary check: ${coherenceIssues.length} ${coherenceIssues.length > 1 ? 'items to review' : 'item to review'}`}
+              </strong>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ padding: '2px 8px', fontSize: '0.74rem' }}
+                onClick={() => setCoherenceOpen((v) => !v)}
+              >
+                {coherenceOpen
+                  ? lang === 'fr' ? 'Masquer' : 'Hide'
+                  : lang === 'fr' ? 'Voir & corriger' : 'Review & fix'}
+              </button>
+            </div>
+            {coherenceOpen && (
+              <div className="stack-xs" style={{ paddingTop: 4 }}>
+                {coherenceIssues.map((issue) => (
+                  <div
+                    key={issue.id}
+                    className="flex-between flex-wrap"
+                    style={{
+                      gap: 8,
+                      padding: '8px 10px',
+                      borderRadius: 'var(--radius-md)',
+                      background: 'var(--surface)',
+                      border: '1px solid var(--border)',
+                    }}
+                  >
+                    <div style={{ flex: 1, minWidth: 180 }}>
+                      <div className="text-xs font-bold">{issue.title}</div>
+                      <div className="text-xs text-secondary">{issue.detail}</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={aiAdjustBusy}
+                      onClick={() => void handleQuickAiAdjust(issue.aiFixPrompt)}
+                    >
+                      {aiAdjustBusy ? <Loader2 size={12} className="spin" /> : <Sparkles size={12} />}
+                      {lang === 'fr' ? 'Corriger (IA)' : 'Fix (AI)'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Always-Accessible Inline AI Adjustment Panel */}
       {aiAdjustOpen && !isSharedPreview && (
@@ -1195,6 +1264,7 @@ export function TripView({
                   baseColor={baseColor(day.baseId)}
                   dailyTravelLabel={dailyTravelLabel}
                   destination={trip.destination}
+                  fallbackImageUrl={trip.heroImageUrl}
                   editMode={editMode}
                   onUpdate={handleUpdateDay}
                   onDeleteDay={() =>

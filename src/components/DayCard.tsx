@@ -26,6 +26,7 @@ interface DayCardProps {
   baseColor?: string;
   dailyTravelLabel?: string;
   destination: string;
+  fallbackImageUrl?: string;
   editMode: boolean;
   onUpdate: (updated: TripDay) => void;
   onDeleteDay: () => void;
@@ -38,6 +39,7 @@ export function DayCard({
   baseColor = '#14665c',
   dailyTravelLabel,
   destination,
+  fallbackImageUrl,
   editMode,
   onUpdate,
   onDeleteDay,
@@ -49,6 +51,7 @@ export function DayCard({
   const [backupsOpen, setBackupsOpen] = useState(false);
   const [editingHeader, setEditingHeader] = useState(false);
   const [photoModalOpen, setPhotoModalOpen] = useState(false);
+  const [imgStage, setImgStage] = useState<0 | 1 | 2>(0);
   const [addingSlot, setAddingSlot] = useState(false);
   const [editingSlotId, setEditingSlotId] = useState<string | null>(null);
   const [editSlotDraft, setEditSlotDraft] = useState<ActivitySlot | null>(null);
@@ -121,17 +124,26 @@ export function DayCard({
     onUpdate({ ...day, slots: next });
   };
 
+  const activeImgSrc =
+    imgStage === 0
+      ? day.imageUrl || fallbackImageUrl || ''
+      : imgStage === 1 && fallbackImageUrl && fallbackImageUrl !== day.imageUrl
+        ? fallbackImageUrl
+        : '';
+
   return (
     <article id={`day-${day.id}`} className="day-card">
       <div className="day-card-grid">
         {/* Photo Column */}
         <div className="day-photo-col">
-          {day.imageUrl ? (
+          {activeImgSrc ? (
             <img
-              src={day.imageUrl}
+              src={activeImgSrc}
               alt={day.imageCaption || day.title}
               loading="lazy"
-              onClick={() => onLightbox(day.imageUrl!, day.imageCaption || day.title)}
+              referrerPolicy="no-referrer"
+              onError={() => setImgStage((s) => (s === 0 ? 1 : 2))}
+              onClick={() => onLightbox(activeImgSrc, day.imageCaption || day.title)}
             />
           ) : (
             <div
@@ -140,15 +152,20 @@ export function DayCard({
                 height: '100%',
                 minHeight: 200,
                 display: 'flex',
+                flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'center',
-                color: 'var(--ink-muted)',
-                fontSize: '0.82rem',
-                padding: 16,
+                gap: 6,
+                background: `linear-gradient(135deg, ${baseColor}26, var(--bg-subtle))`,
+                color: 'var(--ink-secondary)',
+                fontSize: '0.84rem',
+                fontWeight: 600,
+                padding: 20,
                 textAlign: 'center',
               }}
             >
-              {day.shortLabel}
+              <span>{day.shortLabel}</span>
+              <span className="text-xs text-muted">{day.baseName}</span>
             </div>
           )}
           {day.imageCaption && <div className="day-photo-caption">{day.imageCaption}</div>}
@@ -491,6 +508,7 @@ export function DayCard({
                         <div className="flex-row flex-wrap">
                           <span className="badge badge-accent">{m.type}</span>
                           <span className="text-sm font-semibold">{m.name}</span>
+                          {m.rating && <span className="badge badge-primary">{m.rating}</span>}
                           {m.price && <span className="text-xs text-muted">{m.price}</span>}
                         </div>
                         <p className="text-xs text-secondary">{m.description}</p>
