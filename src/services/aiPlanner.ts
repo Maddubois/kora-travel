@@ -66,6 +66,7 @@ async function callLLMJson(
   userPrompt: string,
   settings: AISettings,
   signal?: AbortSignal,
+  tier: 'eco' | 'expert' = 'eco',
 ): Promise<string> {
   const fetchSignal = combineSignal(signal, 65_000);
 
@@ -74,7 +75,7 @@ async function callLLMJson(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: fetchSignal,
-      body: JSON.stringify({ systemPrompt, prompt: userPrompt }),
+      body: JSON.stringify({ systemPrompt, prompt: userPrompt, tier }),
     });
     if (!res.ok) throw new Error(await readApiError(res, `Proxy HTTP ${res.status}`));
     const data = (await res.json()) as { text?: string; content?: string; error?: string };
@@ -497,7 +498,9 @@ Interests: ${input.interests.join(', ') || 'nature, scenery, authentic dining'}
 Extra wishes / conversation notes: ${input.notes || 'none'}
 ${basesSection}`;
 
-  const rawJson = await callLLMJson(SYSTEM_PROMPT, userPrompt, settings, signal);
+  const genTier: 'eco' | 'expert' =
+    dates.length >= 8 || resolvedBases.length >= 2 || Boolean(input.totalBudget) ? 'expert' : 'eco';
+  const rawJson = await callLLMJson(SYSTEM_PROMPT, userPrompt, settings, signal, genTier);
   const data = parseJsonObject(rawJson);
 
   // If AI chose the optimal bases, resolve & geocode them in parallel
@@ -1060,7 +1063,11 @@ export async function enhanceTripWithAI(
     checklist: trip.checklist,
     practicalTips: trip.practicalTips,
   };
-  const raw = await callLLMJson(sys, `Current trip:\n${JSON.stringify(compact)}\n\nUser request:\n${instruction}`, settings);
+  const enhanceTier: 'eco' | 'expert' =
+    instruction.length > 90 || /budget|recalcul|réorgan|reorgan|audit|trajet|route|optimis|tous les jours|all days/i.test(instruction)
+      ? 'expert'
+      : 'eco';
+  const raw = await callLLMJson(sys, `Current trip:\n${JSON.stringify(compact)}\n\nUser request:\n${instruction}`, settings, undefined, enhanceTier);
   const patch = parseJsonObject(raw);
 
   const next: Trip = { ...trip, updatedAt: new Date().toISOString() };
@@ -1166,3 +1173,111 @@ export async function enhanceTripWithAI(
   }
   return next;
 }
+
+export interface TripAuditSuggestion {
+  id: string;
+  category: 'transit' | 'pace' | 'booking' | 'budget' | 'gem';
+  title: string;
+  detail: string;
+  impact: string;
+  aiApplyPrompt: string;
+}
+
+export interface TripAuditResult {
+  score: number;
+  verdict: string;
+  strengths: string[];
+  suggestions: TripAuditSuggestion[];
+}
+
+export async function auditFinalTrip(
+  trip: Trip,
+  settings: AISettings,
+  lang: 'fr' | 'en',
+): Promise<TripAuditResult> {
+  const sys = `You are a seasoned local travel expert doing a concise, constructive PRE-DEPARTURE FINAL AUDIT of a user's itinerary.
+Output strictly ONE valid JSON object (no markdown fences):
+{
+  "score": 8.5,
+  "verdict": "1 encouraging, honest sentence summarizing how solid this trip already is",
+  "strengths": ["Concrete strength 1", "Concrete strength 2"],
+  "suggestions": [
+    {
+      "category": "transit|pace|booking|budget|gem",
+      "title": "Short actionable improvement title",
+      "detail": "1-2 concise sentences explaining why this helps on the ground",
+      "impact": "Short badge e.g. '-35 min de trajet', 'Évite fermeture lundi', 'Économise ~150 €', 'Pépite à 10 min'",
+      "aiApplyPrompt": "Exact concrete instruction to pass to enhanceTripWithAI to apply this improvement in 1 click"
+    }
+  ]
+}
+Rules:
+- Language: ${lang === 'fr' ? 'French' : 'English'}.
+- Be encouraging and pragmatic (NEVER alarmist). Highlight 2-3 real strengths first.
+- Give 3 to 5 genuinely useful, specific improvements covering: 1) travel-time/route efficiency, 2) day-to-day pace & arrival/departure buffer, 3) critical advance bookings or weekly closures, 4) A-to-Z budget realism, 5) an easy nearby gem from missedClassics if relevant.`;
+
+  const compact = {
+    destination: trip.destination,
+    country: trip.country,
+    departureCity: trip.departureCity || trip.budgetAssessment?.departureCity,
+    dates: `${trip.startDate} -> ${trip.endDate} (${trip.days.length} days)`,
+    travelersCount: trip.travelersCount ?? 2,
+    transportMode: trip.transportMode,
+    pace: trip.pace,
+    totalBudget: trip.totalBudget,
+    budgetAssessment: trip.budgetAssessment
+      ? {
+          status: trip.budgetAssessment.status,
+          estimatedMinTotal: trip.budgetAssessment.estimatedMinTotal,
+          excludesFlights: trip.budgetAssessment.excludesFlights,
+        }
+      : undefined,
+    bases: trip.bases.map((b) => ({ name: b.name, checkIn: b.checkIn, checkOut: b.checkOut })),
+    days: trip.days.map((d) => ({
+      id: d.id,
+      date: d.date,
+      shortLabel: d.shortLabel,
+      baseName: d.baseName,
+      title: d.title,
+      dayPace: d.dayPace,
+      slots: d.slots.map((s) => ({ period: s.period, title: s.title, duration: s.duration })),
+    })),
+    missedClassics: trip.missedClassics.map((m) => ({ title: m.title, swap: m.swap })),
+    checklistPending: trip.checklist.filter((c) => !c.done).slice(0, 8).map((c) => c.label),
+  };
+
+  const raw = await callLLMJson(sys, `Audit this itinerary:\n${JSON.stringify(compact)}`, settings, undefined, 'expert');
+  const data = parseJsonObject(raw);
+  const scoreRaw = Number(data.score);
+  const score = Number.isFinite(scoreRaw) ? Math.min(10, Math.max(1, Math.round(scoreRaw * 10) / 10)) : 8.5;
+  const strengths = Array.isArray(data.strengths)
+    ? (data.strengths as unknown[]).map((s) => String(s)).filter(Boolean).slice(0, 4)
+    : [];
+  const rawSugs = Array.isArray(data.suggestions) ? (data.suggestions as Array<Record<string, unknown>>) : [];
+  const suggestions: TripAuditSuggestion[] = rawSugs.slice(0, 5).map((s) => {
+    const cat = String(s.category ?? 'transit');
+    const validCat: TripAuditSuggestion['category'] =
+      cat === 'pace' || cat === 'booking' || cat === 'budget' || cat === 'gem' ? cat : 'transit';
+    return {
+      id: uid('aud'),
+      category: validCat,
+      title: String(s.title ?? ''),
+      detail: String(s.detail ?? ''),
+      impact: String(s.impact ?? ''),
+      aiApplyPrompt: String(s.aiApplyPrompt ?? s.title ?? ''),
+    };
+  }).filter((s) => s.title);
+
+  return {
+    score,
+    verdict:
+      typeof data.verdict === 'string' && data.verdict.trim()
+        ? data.verdict.trim()
+        : lang === 'fr'
+          ? 'Ton programme est déjà très bien construit — voici quelques ajustements optionnels avant de partir.'
+          : 'Your itinerary is already in great shape — here are a few optional pre-departure tweaks.',
+    strengths,
+    suggestions,
+  };
+}
+

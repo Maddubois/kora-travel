@@ -165,6 +165,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   const systemPrompt = typeof body.systemPrompt === 'string' ? body.systemPrompt : '';
   const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+  const tier = body.tier === 'expert' ? 'expert' : 'eco';
 
   if (!prompt.trim() || prompt.length > MAX_PROMPT_CHARS || systemPrompt.length > MAX_PROMPT_CHARS) {
     return sendJson(res, 400, { error: 'Invalid or oversized prompt' }, corsOrigin);
@@ -187,14 +188,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     );
   }
 
-  try {
-    const model = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+  const ecoModel = (process.env.GEMINI_MODEL_ECO || process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+  const expertModel = (process.env.GEMINI_MODEL_EXPERT || 'gemini-3.8-flash').trim();
+  const modelsToTry = tier === 'expert' && expertModel !== ecoModel ? [expertModel, ecoModel] : [ecoModel];
+
+  const callGemini = async (model: string, timeoutMs: number) => {
     const upstream = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(50_000),
+        signal: AbortSignal.timeout(timeoutMs),
         body: JSON.stringify({
           system_instruction: { parts: [{ text: systemPrompt }] },
           contents: [{ role: 'user', parts: [{ text: prompt }] }],
@@ -206,7 +210,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         }),
       },
     );
-
     const rawText = await upstream.text();
     let data: {
       error?: { message?: string };
@@ -219,36 +222,43 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     try {
       data = rawText ? (JSON.parse(rawText) as typeof data) : {};
     } catch {
-      if (upstream.status >= 500) refundRateLimit(ip);
-      return sendJson(
-        res,
-        502,
-        { error: `Gemini returned non-JSON response (HTTP ${upstream.status})` },
-        corsOrigin,
-      );
+      return { ok: false as const, status: upstream.status, error: `Gemini returned non-JSON response (HTTP ${upstream.status})` };
     }
-
     if (!upstream.ok) {
-      if (upstream.status >= 500) refundRateLimit(ip);
-      return sendJson(
-        res,
-        502,
-        { error: data.error?.message || `Gemini HTTP ${upstream.status}` },
-        corsOrigin,
-      );
+      return { ok: false as const, status: upstream.status, error: data.error?.message || `Gemini HTTP ${upstream.status}` };
     }
-
     const parts = data.candidates?.[0]?.content?.parts ?? [];
     const text =
       parts.find((p) => !p.thought && typeof p.text === 'string' && p.text.trim())?.text ??
       parts.map((p) => p.text ?? '').join('');
-
     if (!text.trim()) {
-      refundRateLimit(ip);
-      return sendJson(res, 502, { error: 'Empty response from Gemini' }, corsOrigin);
+      return { ok: false as const, status: 502, error: 'Empty response from Gemini' };
     }
+    return { ok: true as const, text, model };
+  };
 
-    return sendJson(res, 200, { text }, corsOrigin);
+  try {
+    let lastError = 'Server error';
+    let lastStatus = 502;
+    for (let i = 0; i < modelsToTry.length; i++) {
+      const m = modelsToTry[i];
+      const timeoutMs = i === 0 && modelsToTry.length > 1 ? 35_000 : 48_000;
+      try {
+        const result = await callGemini(m, timeoutMs);
+        if (result.ok) {
+          return sendJson(res, 200, { text: result.text, model: result.model }, corsOrigin);
+        }
+        lastError = result.error;
+        lastStatus = result.status;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : 'Upstream timeout';
+        lastStatus = 504;
+      }
+    }
+    if (lastStatus >= 500 || lastStatus === 404 || lastStatus === 429) {
+      refundRateLimit(ip);
+    }
+    return sendJson(res, 502, { error: lastError }, corsOrigin);
   } catch (err) {
     refundRateLimit(ip);
     return sendJson(

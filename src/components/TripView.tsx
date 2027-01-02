@@ -28,7 +28,7 @@ import type { ActivitySlot, AISettings, BaseAccommodation, MissedClassic, Trip, 
 import { uid } from '../types/trip';
 import { fetchTripWeather } from '../services/weather';
 import { computeDateRangeLabel, optimizeDayRoutes } from '../services/discoveryPlanner';
-import { enhanceTripWithAI, isAIConfigured } from '../services/aiPlanner';
+import { auditFinalTrip, enhanceTripWithAI, isAIConfigured, type TripAuditResult } from '../services/aiPlanner';
 import { analyzeTripCoherence } from '../services/coherence';
 import { photoCanonicalKey, searchWikimediaPhotos } from '../services/media';
 import { estimateSegmentMinutes, formatDurationMinutes, mapsCoordsUrl, mapsSearchUrl, searchPlaces } from '../services/geocoding';
@@ -127,6 +127,11 @@ export function TripView({
   const [reorderDaysOpen, setReorderDaysOpen] = useState(false);
   const [fixingPhotos, setFixingPhotos] = useState(false);
   const [integratingMissedId, setIntegratingMissedId] = useState<string | null>(null);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditBusy, setAuditBusy] = useState(false);
+  const [auditResult, setAuditResult] = useState<TripAuditResult | null>(null);
+  const [appliedAuditIds, setAppliedAuditIds] = useState<string[]>([]);
+  const [applyingAuditId, setApplyingAuditId] = useState<string | null>(null);
 
   const aiReady = isAIConfigured(aiSettings);
   const coherenceIssues = useMemo(() => analyzeTripCoherence(trip, lang), [trip, lang]);
@@ -307,6 +312,44 @@ export function TripView({
       );
     } else {
       onToast(lang === 'fr' ? 'L’ordre des étapes est déjà optimal !' : 'Stop order is already optimal!');
+    }
+  };
+
+  const handleRunFinalAudit = async () => {
+    if (auditBusy) return;
+    if (!aiReady) {
+      onOpenSettings();
+      return;
+    }
+    setAuditOpen(true);
+    setAuditBusy(true);
+    setAppliedAuditIds([]);
+    try {
+      const res = await auditFinalTrip(trip, aiSettings, lang);
+      setAuditResult(res);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Audit error');
+    } finally {
+      setAuditBusy(false);
+    }
+  };
+
+  const handleApplyAuditSuggestion = async (sugId: string, prompt: string) => {
+    if (applyingAuditId) return;
+    if (!aiReady) {
+      onOpenSettings();
+      return;
+    }
+    setApplyingAuditId(sugId);
+    try {
+      const updated = await enhanceTripWithAI(trip, prompt, aiSettings, lang);
+      onUpdateTrip(updated);
+      setAppliedAuditIds((prev) => [...prev, sugId]);
+      onToast(lang === 'fr' ? 'Amélioration appliquée !' : 'Improvement applied!');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'AI error');
+    } finally {
+      setApplyingAuditId(null);
     }
   };
 
@@ -1061,6 +1104,26 @@ export function TripView({
                 {lang === 'fr' ? 'Ajuster (IA)' : 'Adjust (AI)'}
               </button>
             )}
+            {!isSharedPreview && trip.days.length > 0 && (
+              <button
+                type="button"
+                id="trip-final-audit-btn"
+                className={`quick-link-pill ${auditOpen ? 'primary' : ''}`}
+                disabled={auditBusy}
+                onClick={() => {
+                  if (auditOpen) {
+                    setAuditOpen(false);
+                  } else if (auditResult) {
+                    setAuditOpen(true);
+                  } else {
+                    void handleRunFinalAudit();
+                  }
+                }}
+              >
+                {auditBusy ? <Loader2 size={12} className="spin" /> : <CheckCircle2 size={12} />}
+                {lang === 'fr' ? 'Audit final' : 'Final audit'}
+              </button>
+            )}
             {trip.quickLinks.length > 0 && (
               <span
                 aria-hidden="true"
@@ -1238,6 +1301,136 @@ export function TripView({
               {lang === 'fr' ? 'Appliquer' : 'Apply'}
             </button>
           </form>
+        </section>
+      )}
+
+      {/* Optional Final Pre-Departure Audit Panel */}
+      {auditOpen && !isSharedPreview && (
+        <section className="card card-pad stack-sm no-print" style={{ borderColor: 'var(--primary)' }}>
+          <div className="flex-between flex-wrap" style={{ gap: 8 }}>
+            <div className="flex-row" style={{ gap: 6 }}>
+              <CheckCircle2 size={17} className="text-primary" />
+              <strong className="text-sm">
+                {lang === 'fr' ? 'Audit final avant départ (IA Expert)' : 'Pre-departure Final Audit (AI Expert)'}
+              </strong>
+              {auditResult && !auditBusy && (
+                <span className="badge badge-primary">{auditResult.score}/10</span>
+              )}
+            </div>
+            <div className="flex-row" style={{ gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={auditBusy}
+                onClick={() => void handleRunFinalAudit()}
+              >
+                <RefreshCw size={12} className={auditBusy ? 'spin' : ''} />
+                {lang === 'fr' ? 'Relancer' : 'Re-run'}
+              </button>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAuditOpen(false)}>
+                {t('close')}
+              </button>
+            </div>
+          </div>
+
+          {auditBusy ? (
+            <div className="flex-row text-sm text-secondary" style={{ padding: '10px 0', gap: 8 }}>
+              <Loader2 size={16} className="spin text-primary" />
+              <span>
+                {lang === 'fr'
+                  ? 'Analyse complète en cours (trajets, rythme, réservations, budget, pépites proches)…'
+                  : 'Running full pre-departure check (routes, pace, bookings, budget, nearby gems)…'}
+              </span>
+            </div>
+          ) : auditResult ? (
+            <div className="stack-sm">
+              <p className="text-sm font-medium">{auditResult.verdict}</p>
+
+              {auditResult.strengths.length > 0 && (
+                <div
+                  className="stack-xs"
+                  style={{
+                    background: 'var(--surface-2)',
+                    padding: '8px 10px',
+                    borderRadius: 'var(--radius-md)',
+                  }}
+                >
+                  <span className="text-xs font-bold text-primary" style={{ textTransform: 'uppercase' }}>
+                    {lang === 'fr' ? 'Points forts déjà validés' : 'What already works great'}
+                  </span>
+                  {auditResult.strengths.map((st, idx) => (
+                    <div key={idx} className="text-xs text-secondary">
+                      ✓ {st}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {auditResult.suggestions.length > 0 && (
+                <div className="stack-xs">
+                  <span className="text-xs font-bold text-muted" style={{ textTransform: 'uppercase' }}>
+                    {lang === 'fr' ? 'Pistes d’amélioration optionnelles (1 clic)' : 'Optional improvements (1-click)'}
+                  </span>
+                  {auditResult.suggestions.map((sug) => {
+                    const done = appliedAuditIds.includes(sug.id);
+                    const busy = applyingAuditId === sug.id;
+                    return (
+                      <div
+                        key={sug.id}
+                        className="flex-between flex-wrap"
+                        style={{
+                          gap: 8,
+                          padding: '8px 10px',
+                          borderRadius: 'var(--radius-md)',
+                          background: 'var(--surface)',
+                          border: '1px solid var(--border)',
+                        }}
+                      >
+                        <div style={{ flex: 1, minWidth: 200 }} className="stack-xs">
+                          <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+                            <strong className="text-xs">{sug.title}</strong>
+                            {sug.impact && <span className="badge badge-info">{sug.impact}</span>}
+                          </div>
+                          <div className="text-xs text-secondary">{sug.detail}</div>
+                        </div>
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${done ? 'btn-ghost' : 'btn-primary'}`}
+                          disabled={done || Boolean(applyingAuditId)}
+                          onClick={() => void handleApplyAuditSuggestion(sug.id, sug.aiApplyPrompt)}
+                        >
+                          {busy ? (
+                            <Loader2 size={12} className="spin" />
+                          ) : done ? (
+                            <CheckCircle2 size={12} />
+                          ) : (
+                            <Sparkles size={12} />
+                          )}
+                          {done
+                            ? lang === 'fr' ? 'Appliqué' : 'Applied'
+                            : lang === 'fr' ? 'Appliquer' : 'Apply'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex-row" style={{ justifyContent: 'flex-end', paddingTop: 2 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    setAuditOpen(false);
+                    onToast(lang === 'fr' ? 'Voyage validé — bon départ !' : 'Trip validated — have a great trip!');
+                  }}
+                >
+                  <CheckCircle2 size={13} />
+                  {lang === 'fr' ? 'Parfait, je valide mon voyage' : 'Looks great, finalize trip'}
+                </button>
+              </div>
+            </div>
+          ) : null}
         </section>
       )}
 
